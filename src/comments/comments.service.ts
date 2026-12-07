@@ -30,6 +30,10 @@ export class CommentsService {
     ).exec();
   }
 
+  findPendingByShop(shopId: string, limit = 100) {
+    return this.model.find({ shopId, status: 'pending' }).sort({ receivedAt: 1 }).limit(limit).lean().exec();
+  }
+
   findByShop(shopId: string) {
     return this.model.find({ shopId }).sort({ receivedAt: -1 }).limit(300).lean().exec();
   }
