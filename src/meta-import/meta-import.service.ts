@@ -39,6 +39,7 @@ interface ProductExtraction {
   isProduct: boolean;
   name: string | null;
   price: number | null;
+  currency: 'EUR' | 'MGA' | 'OTHER' | null;
   description: string | null;
   confidence: number;
 }
@@ -230,6 +231,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
           isProductCandidate: extraction.isProduct,
           extractedName: extraction.name,
           extractedPrice: extraction.price,
+          extractedCurrency: extraction.currency,
           extractedDescription: extraction.description,
           extractionConfidence: extraction.confidence,
           status: extraction.isProduct ? 'pending_review' : 'ignored',
@@ -246,6 +248,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       extraction.isProduct &&
       extraction.name &&
       extraction.price !== null &&
+      extraction.currency === 'EUR' &&
       extraction.confidence >= 0.85
     ) {
       try {
@@ -273,6 +276,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       isProduct: false,
       name: null,
       price: null,
+      currency: null,
       description: null,
       confidence: 0,
     };
@@ -282,7 +286,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       const response = await this.ai.models.generateContent({
         model: 'gemini-2.5-flash',
         contents: [
-          'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), description (string|null), confidence (number entre 0 et 1). Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
+          'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), currency (EUR|MGA|OTHER|null), description (string|null), confidence (number entre 0 et 1). Détecte la devise uniquement si elle est explicitement écrite (€ ou EUR, Ar ou MGA) ; sinon currency=null. Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
           caption.slice(0, 5000),
         ].join('\n'),
         config: { temperature: 0.1, responseMimeType: 'application/json' },
@@ -291,11 +295,13 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       const price = typeof parsed.price === 'number' && Number.isFinite(parsed.price) && parsed.price >= 0
         ? parsed.price
         : null;
+      const currency = parsed.currency === 'EUR' || parsed.currency === 'MGA' || parsed.currency === 'OTHER' ? parsed.currency : null;
       const isProduct = parsed.isProduct === true && typeof parsed.name === 'string' && Boolean(parsed.name.trim());
       return {
         isProduct,
         name: isProduct ? parsed.name!.trim().slice(0, 120) : null,
         price,
+        currency,
         description: typeof parsed.description === 'string' ? parsed.description.slice(0, 1000) : null,
         confidence: typeof parsed.confidence === 'number'
           ? Math.min(1, Math.max(0, parsed.confidence))
