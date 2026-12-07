@@ -148,7 +148,7 @@ export class FacebookOAuthService {
 
       return (data.data ?? [])
         .filter(
-          (page): page is { id: string; name: string; access_token: string } =>
+          (page): page is { id: string; name: string; access_token: string; instagram_business_account?: { id?: string; username?: string } } =>
             typeof page.id === 'string' &&
             typeof page.name === 'string' &&
             typeof page.access_token === 'string' &&
@@ -158,6 +158,7 @@ export class FacebookOAuthService {
           id: page.id,
           name: page.name,
           access_token: page.access_token,
+          instagram_business_account: page.instagram_business_account,
         }));
     } catch {
       throw new BadGatewayException(
