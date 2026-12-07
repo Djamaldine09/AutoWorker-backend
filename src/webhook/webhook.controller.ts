@@ -41,7 +41,9 @@ interface MetaWebhookPayload {
         id?: string;
         post_id?: string;
         message?: string;
-        from?: { id?: string; name?: string };
+        text?: string;
+        from?: { id?: string; name?: string; username?: string };
+        media?: { id?: string };
       };
     }>;
   }>;
@@ -153,7 +155,7 @@ export class WebhookController {
           ) ||
           value?.verb !== 'add' ||
           !(value?.comment_id || value?.id) ||
-          !value?.message
+          !(value?.message || value?.text)
         ) {
           continue;
         }
@@ -163,25 +165,29 @@ export class WebhookController {
 
         try {
           const commentId = value.comment_id ?? value.id!;
+          const commentText = (value.message ?? value.text ?? '').trim();
+          if (!commentText) continue;
+          const commentPostId = value.post_id ?? value.media?.id ?? null;
+          const platform = payload.object === 'instagram' ? 'instagram' : 'facebook';
           const storedComment = await this.commentsService.upsertIncoming({
             shopId,
-            platform: payload.object === 'instagram' ? 'instagram' : 'facebook',
+            platform,
             commentId,
-            postId: value.post_id ?? null,
+            postId: commentPostId,
             commenterId: value.from?.id ?? null,
-            commenterName: value.from?.name ?? 'Client',
-            message: value.message,
+            commenterName: value.from?.name ?? value.from?.username ?? 'Client',
+            message: commentText,
           });
           // Meta peut renvoyer plusieurs fois le même événement : ne pas répondre deux fois.
           if (storedComment.status === 'responded') continue;
-          const linkedProduct = value.post_id
-            ? await this.productService.findByLinkedPostId(shopId, value.post_id)
+          const linkedProduct = commentPostId
+            ? await this.productService.findByLinkedPostId(shopId, commentPostId)
             : null;
 
           const reply = await this.aiService.generateCustomerReply({
             shopId,
             senderId: value.from?.id ?? commentId,
-            userMessage: value.message,
+            userMessage: commentText,
             channel: 'comment',
             contextProductHint: linkedProduct
               ? `${linkedProduct.name} (Prix: ${linkedProduct.price}, Stock: ${linkedProduct.stockQuantity})`
@@ -189,7 +195,7 @@ export class WebhookController {
           });
 
           if (reply.trim()) {
-            await this.replyToComment(commentId, reply, accessToken);
+            await this.replyToComment(commentId, reply, accessToken, platform);
             await this.commentsService.markResponded(shopId, commentId, reply);
           } else {
             await this.commentsService.markFailed(shopId, commentId, 'Aucune réponse générée par l’assistant IA.');
@@ -265,9 +271,11 @@ export class WebhookController {
     commentId: string,
     message: string,
     accessToken: string,
+    platform: 'facebook' | 'instagram' = 'facebook',
   ): Promise<void> {
+    const replyEdge = platform === 'instagram' ? 'replies' : 'comments';
     await axios.post(
-      `${this.getGraphUrl()}/${commentId}/comments`,
+      `${this.getGraphUrl()}/${commentId}/${replyEdge}`,
       { message },
       {
         params: this.getMetaAuthParams(accessToken),
