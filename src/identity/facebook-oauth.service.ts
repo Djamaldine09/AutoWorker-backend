@@ -12,6 +12,8 @@ import { PlatformService } from './platform.service';
 export interface FacebookPageOption {
   id: string;
   name: string;
+  instagramUserId: string | null;
+  instagramUsername: string | null;
 }
 
 interface FacebookTokenResponse {
@@ -23,6 +25,7 @@ interface FacebookPagesResponse {
     id?: string;
     name?: string;
     access_token?: string;
+    instagram_business_account?: { id?: string; username?: string };
   }>;
 }
 
@@ -35,7 +38,12 @@ export class FacebookOAuthService {
 
   async listPages(userAccessToken: string): Promise<FacebookPageOption[]> {
     const pages = await this.getPages(userAccessToken);
-    return pages.map(({ id, name }) => ({ id, name }));
+    return pages.map(({ id, name, instagram_business_account }) => ({
+      id,
+      name,
+      instagramUserId: instagram_business_account?.id ?? null,
+      instagramUsername: instagram_business_account?.username ?? null,
+    }));
   }
 
   async connectPage(
@@ -84,6 +92,8 @@ export class FacebookOAuthService {
       pageId: page.id,
       pageName: page.name,
       accessToken: page.access_token,
+      instagramUserId: page.instagram_business_account?.id ?? null,
+      instagramUsername: page.instagram_business_account?.username ?? null,
     });
   }
 
@@ -126,7 +136,7 @@ export class FacebookOAuthService {
         `${graphUrl}/me/accounts`,
         {
           params: {
-            fields: 'id,name,access_token',
+            fields: 'id,name,access_token,instagram_business_account{id,username}',
             access_token: longLivedToken,
             appsecret_proof: this.createAppSecretProof(
               longLivedToken,
