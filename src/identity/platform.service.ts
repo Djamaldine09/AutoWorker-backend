@@ -373,12 +373,20 @@ export class PlatformService {
   }
 
   async findShopByMetaPageId(pageId: string): Promise<ShopDocument | null> {
-    return this.shopModel.findOne({ metaPageId: pageId, status: 'active' }).exec();
+    return this.shopModel
+      .findOne({
+        status: 'active',
+        $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }],
+      })
+      .exec();
   }
 
   async getMetaAccessToken(pageId: string): Promise<string | null> {
     const shop = await this.shopModel
-      .findOne({ metaPageId: pageId, status: 'active' })
+      .findOne({
+        status: 'active',
+        $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }],
+      })
       .select('+encryptedMetaAccessToken')
       .exec();
     if (!shop?.encryptedMetaAccessToken) return null;
