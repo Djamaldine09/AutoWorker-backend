@@ -419,18 +419,18 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     permalink: string | null;
     publishedAt: Date | null;
   }): Promise<boolean> {
-    const extraction = await this.extractProduct(input.caption);
     const publicationFilter = {
       shopId: input.shopId,
       platform: input.platform,
       sourcePostId: input.sourcePostId,
     };
-    const existing = await this.publicationModel.findOne(publicationFilter).exec();
+    const existing = await this.publicationModel.findOne(publicationFilter).select('_id').lean().exec();
 
-    // Every source publication is analysed only once. This prevents the
-    // one-minute background poller from repeatedly calling Gemini for ignored posts.
+    // Check for an existing publication before calling Gemini: the one-minute
+    // poller must never re-analyse the same source post.
     if (existing) return false;
 
+    const extraction = await this.extractProduct(input.caption);
     const extractedFields = {
       ...input,
       isProductCandidate: extraction.isProduct,
@@ -442,16 +442,12 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       status: extraction.isProduct ? 'pending_review' : 'ignored',
     };
 
-    if (existing) {
-      await this.publicationModel.updateOne(publicationFilter, { $set: extractedFields });
-    } else {
-      const result = await this.publicationModel.updateOne(
-        publicationFilter,
-        { $setOnInsert: extractedFields },
-        { upsert: true },
-      );
-      if (result.upsertedCount !== 1) return false;
-    }
+    const result = await this.publicationModel.updateOne(
+      publicationFilter,
+      { $setOnInsert: extractedFields },
+      { upsert: true },
+    );
+    if (result.upsertedCount !== 1) return false;
 
     // Only auto-create a catalogue item when a name and an explicit EUR price are
     // supported by strong evidence. Stock remains zero until the shop confirms it.
