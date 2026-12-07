@@ -205,6 +205,9 @@ export class PlatformService {
         connected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
         pageId: shop.metaPageId,
         pageName: shop.metaPageName,
+        instagramUserId: shop.metaInstagramUserId ?? null,
+        instagramUsername: shop.metaInstagramUsername ?? null,
+        instagramConnected: Boolean(shop.metaInstagramUserId),
         connectedAt: shop.metaConnectedAt,
       },
     };
@@ -280,7 +283,7 @@ export class PlatformService {
 
   async connectMeta(
     shopId: string,
-    input: { pageId: string; pageName: string; accessToken: string },
+    input: { pageId: string; pageName: string; accessToken: string; instagramUserId?: string | null; instagramUsername?: string | null },
   ) {
     if (
       !input ||
@@ -306,6 +309,8 @@ export class PlatformService {
 
     shop.metaPageId = input.pageId.trim();
     shop.metaPageName = input.pageName.trim();
+    shop.metaInstagramUserId = input.instagramUserId?.trim() || null;
+    shop.metaInstagramUsername = input.instagramUsername?.trim() || null;
     shop.encryptedMetaAccessToken = this.cryptoService.encrypt(input.accessToken);
     shop.metaConnectedAt = new Date();
     await shop.save();
@@ -378,6 +383,45 @@ export class PlatformService {
       .exec();
     if (!shop?.encryptedMetaAccessToken) return null;
     return this.cryptoService.decrypt(shop.encryptedMetaAccessToken);
+  }
+
+  async getMetaConnectionForShop(shopId: string): Promise<{
+    shopId: string;
+    pageId: string;
+    accessToken: string;
+    instagramUserId: string | null;
+  } | null> {
+    const shop = await this.shopModel
+      .findOne({ _id: shopId, status: 'active', metaPageId: { $ne: null } })
+      .select('+encryptedMetaAccessToken')
+      .exec();
+    if (!shop?.metaPageId || !shop.encryptedMetaAccessToken) return null;
+    return {
+      shopId: String(shop._id),
+      pageId: shop.metaPageId,
+      accessToken: this.cryptoService.decrypt(shop.encryptedMetaAccessToken),
+      instagramUserId: shop.metaInstagramUserId ?? null,
+    };
+  }
+
+  async listMetaConnectionsForSync(): Promise<Array<{
+    shopId: string;
+    pageId: string;
+    accessToken: string;
+    instagramUserId: string | null;
+  }>> {
+    const shops = await this.shopModel
+      .find({ status: 'active', metaPageId: { $ne: null }, encryptedMetaAccessToken: { $ne: null } })
+      .select('+encryptedMetaAccessToken')
+      .exec();
+    return shops
+      .filter((shop) => Boolean(shop.metaPageId && shop.encryptedMetaAccessToken))
+      .map((shop) => ({
+        shopId: String(shop._id),
+        pageId: shop.metaPageId!,
+        accessToken: this.cryptoService.decrypt(shop.encryptedMetaAccessToken!),
+        instagramUserId: shop.metaInstagramUserId ?? null,
+      }));
   }
 
   async recordWebhook(shopId: string, status: string): Promise<void> {

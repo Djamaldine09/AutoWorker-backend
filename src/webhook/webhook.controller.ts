@@ -21,6 +21,7 @@ import type { Request, Response } from 'express';
 import { AiService } from '../ai/ai.service';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
+import { MetaImportService } from '../meta-import/meta-import.service';
 
 interface MetaWebhookPayload {
   object?: string;
@@ -53,6 +54,7 @@ export class WebhookController {
     private readonly aiService: AiService,
     private readonly productService: ProductService,
     private readonly platformService: PlatformService,
+    private readonly metaImportService: MetaImportService,
   ) {}
 
   @Get()
@@ -100,6 +102,19 @@ export class WebhookController {
       const shopId = String(shop._id);
       let processingFailed = false;
       await this.platformService.recordWebhook(shopId, 'received');
+
+      // Facebook feed changes trigger a fresh, deduplicated publication sync.
+      if (
+        payload.object === 'page' &&
+        (entry.changes ?? []).some((change) => change.field === 'feed')
+      ) {
+        try {
+          await this.metaImportService.syncFacebookPage(shopId, pageId, accessToken);
+        } catch (error) {
+          processingFailed = true;
+          this.logger.error(`Erreur synchronisation des publications Facebook (${pageId})`, error);
+        }
+      }
 
       // 1. Messages directs (Messenger / Instagram DM)
       for (const event of entry.messaging ?? []) {
