@@ -8,7 +8,7 @@ export class MetaPublication {
   @Prop({ required: true, index: true })
   shopId: string;
 
-  @Prop({ required: true, enum: ['facebook', 'instagram'], index: true })
+  @Prop({ type: String, required: true, enum: ['facebook', 'instagram'], index: true })
   platform: 'facebook' | 'instagram';
 
   @Prop({ required: true })
@@ -17,10 +17,10 @@ export class MetaPublication {
   @Prop({ default: '' })
   caption: string;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   mediaUrl: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   permalink: string | null;
 
   @Prop({ type: Date, default: null })
@@ -29,7 +29,7 @@ export class MetaPublication {
   @Prop({ default: false })
   isProductCandidate: boolean;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   extractedName: string | null;
 
   @Prop({ type: Number, default: null, min: 0 })
@@ -38,7 +38,7 @@ export class MetaPublication {
   @Prop({ type: String, enum: ['EUR', 'MGA', 'OTHER'], default: null })
   extractedCurrency: 'EUR' | 'MGA' | 'OTHER' | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   extractedDescription: string | null;
 
   @Prop({ type: Number, default: 0, min: 0, max: 1 })
