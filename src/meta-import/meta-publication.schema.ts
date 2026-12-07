@@ -35,6 +35,9 @@ export class MetaPublication {
   @Prop({ type: Number, default: null, min: 0 })
   extractedPrice: number | null;
 
+  @Prop({ type: String, enum: ['EUR', 'MGA', 'OTHER'], default: null })
+  extractedCurrency: 'EUR' | 'MGA' | 'OTHER' | null;
+
   @Prop({ default: null })
   extractedDescription: string | null;
 
