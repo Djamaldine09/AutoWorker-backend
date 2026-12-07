@@ -1,0 +1,276 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectModel } from '@nestjs/mongoose';
+import { GoogleGenAI } from '@google/genai';
+import axios from 'axios';
+import { createHmac } from 'node:crypto';
+import type { Model } from 'mongoose';
+import { PlatformService } from '../identity/platform.service';
+import { MetaPublication } from './meta-publication.schema';
+
+interface FacebookPost {
+  id?: string;
+  message?: string;
+  permalink_url?: string;
+  created_time?: string;
+  full_picture?: string;
+}
+
+interface InstagramMedia {
+  id?: string;
+  caption?: string;
+  media_url?: string;
+  permalink?: string;
+  timestamp?: string;
+}
+
+interface ProductExtraction {
+  isProduct: boolean;
+  name: string | null;
+  price: number | null;
+  description: string | null;
+  confidence: number;
+}
+
+@Injectable()
+export class MetaImportService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(MetaImportService.name);
+  private readonly ai: GoogleGenAI | null;
+  private poller: NodeJS.Timeout | null = null;
+  private syncing = false;
+
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly platformService: PlatformService,
+    @InjectModel(MetaPublication.name)
+    private readonly publicationModel: Model<MetaPublication>,
+  ) {
+    const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
+    this.ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+  }
+
+  onModuleInit(): void {
+    // Instagram does not expose a generic "new feed post" webhook.
+    // Poll connected accounts periodically; Facebook feed webhooks remain event-driven.
+    this.poller = setInterval(() => {
+      void this.syncAllConnectedShops();
+    }, 15 * 60 * 1000);
+    this.poller.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.poller) clearInterval(this.poller);
+  }
+
+  async syncShop(shopId: string) {
+    const connection = await this.platformService.getMetaConnectionForShop(shopId);
+    if (!connection) {
+      return { connected: false, facebookImported: 0, instagramImported: 0, instagramLinked: false };
+    }
+
+    const result = {
+      connected: true,
+      facebookImported: 0,
+      instagramImported: 0,
+      instagramLinked: Boolean(connection.instagramUserId),
+    };
+
+    result.facebookImported = await this.syncFacebookPage(
+      shopId,
+      connection.pageId,
+      connection.accessToken,
+    );
+
+    if (connection.instagramUserId) {
+      result.instagramImported = await this.syncInstagramAccount(
+        shopId,
+        connection.instagramUserId,
+        connection.accessToken,
+      );
+    }
+
+    return result;
+  }
+
+  async syncFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
+    const url = `${this.getGraphUrl()}/${encodeURIComponent(pageId)}/published_posts`;
+    const { data } = await axios.get<{ data?: FacebookPost[] }>(url, {
+      params: {
+        fields: 'id,message,permalink_url,created_time,full_picture',
+        limit: 50,
+        ...this.authParams(accessToken),
+      },
+      timeout: 20000,
+    });
+
+    let imported = 0;
+    for (const post of data.data ?? []) {
+      if (!post.id) continue;
+      const created = await this.savePublication({
+        shopId,
+        platform: 'facebook',
+        sourcePostId: post.id,
+        caption: post.message ?? '',
+        mediaUrl: post.full_picture ?? null,
+        permalink: post.permalink_url ?? null,
+        publishedAt: post.created_time ? new Date(post.created_time) : null,
+      });
+      if (created) imported += 1;
+    }
+    return imported;
+  }
+
+  async syncInstagramAccount(shopId: string, instagramUserId: string, accessToken: string): Promise<number> {
+    const url = `${this.getGraphUrl()}/${encodeURIComponent(instagramUserId)}/media`;
+    const { data } = await axios.get<{ data?: InstagramMedia[] }>(url, {
+      params: {
+        fields: 'id,caption,media_type,media_url,permalink,timestamp',
+        limit: 50,
+        ...this.authParams(accessToken),
+      },
+      timeout: 20000,
+    });
+
+    let imported = 0;
+    for (const media of data.data ?? []) {
+      if (!media.id) continue;
+      const created = await this.savePublication({
+        shopId,
+        platform: 'instagram',
+        sourcePostId: media.id,
+        caption: media.caption ?? '',
+        mediaUrl: media.media_url ?? null,
+        permalink: media.permalink ?? null,
+        publishedAt: media.timestamp ? new Date(media.timestamp) : null,
+      });
+      if (created) imported += 1;
+    }
+    return imported;
+  }
+
+  async listRecent(shopId: string) {
+    return this.publicationModel
+      .find({ shopId })
+      .sort({ publishedAt: -1, createdAt: -1 })
+      .limit(100)
+      .select('-__v')
+      .lean()
+      .exec();
+  }
+
+  private async syncAllConnectedShops(): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      const connections = await this.platformService.listMetaConnectionsForSync();
+      for (const connection of connections) {
+        try {
+          await this.syncShop(connection.shopId);
+        } catch (error) {
+          this.logger.warn(
+            `Synchronisation Meta échouée pour la boutique ${connection.shopId}: ${this.errorMessage(error)}`,
+          );
+        }
+      }
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async savePublication(input: {
+    shopId: string;
+    platform: 'facebook' | 'instagram';
+    sourcePostId: string;
+    caption: string;
+    mediaUrl: string | null;
+    permalink: string | null;
+    publishedAt: Date | null;
+  }): Promise<boolean> {
+    const exists = await this.publicationModel.exists({
+      shopId: input.shopId,
+      platform: input.platform,
+      sourcePostId: input.sourcePostId,
+    });
+    if (exists) return false;
+
+    const extraction = await this.extractProduct(input.caption);
+    await this.publicationModel.updateOne(
+      {
+        shopId: input.shopId,
+        platform: input.platform,
+        sourcePostId: input.sourcePostId,
+      },
+      {
+        $setOnInsert: {
+          ...input,
+          isProductCandidate: extraction.isProduct,
+          extractedName: extraction.name,
+          extractedPrice: extraction.price,
+          extractedDescription: extraction.description,
+          extractionConfidence: extraction.confidence,
+          status: extraction.isProduct ? 'pending_review' : 'ignored',
+        },
+      },
+      { upsert: true },
+    );
+    return true;
+  }
+
+  private async extractProduct(caption: string): Promise<ProductExtraction> {
+    const empty: ProductExtraction = {
+      isProduct: false,
+      name: null,
+      price: null,
+      description: null,
+      confidence: 0,
+    };
+    if (!this.ai || !caption.trim()) return empty;
+
+    try {
+      const response = await this.ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: [
+          'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), description (string|null), confidence (number entre 0 et 1). Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
+          caption.slice(0, 5000),
+        ].join('\n'),
+        config: { temperature: 0.1, responseMimeType: 'application/json' },
+      });
+      const parsed = JSON.parse(response.text ?? '{}') as Partial<ProductExtraction>;
+      const price = typeof parsed.price === 'number' && Number.isFinite(parsed.price) && parsed.price >= 0
+        ? parsed.price
+        : null;
+      const isProduct = parsed.isProduct === true && typeof parsed.name === 'string' && Boolean(parsed.name.trim());
+      return {
+        isProduct,
+        name: isProduct ? parsed.name!.trim().slice(0, 120) : null,
+        price,
+        description: typeof parsed.description === 'string' ? parsed.description.slice(0, 1000) : null,
+        confidence: typeof parsed.confidence === 'number'
+          ? Math.min(1, Math.max(0, parsed.confidence))
+          : 0,
+      };
+    } catch (error) {
+      this.logger.warn(`Extraction Gemini ignorée: ${this.errorMessage(error)}`);
+      return empty;
+    }
+  }
+
+  private authParams(accessToken: string) {
+    const appSecret = this.configService.get<string>('META_APP_SECRET')?.trim();
+    if (!appSecret) throw new Error('META_APP_SECRET est requis.');
+    return {
+      access_token: accessToken,
+      appsecret_proof: createHmac('sha256', appSecret).update(accessToken).digest('hex'),
+    };
+  }
+
+  private getGraphUrl(): string {
+    const version = this.configService.get<string>('META_GRAPH_API_VERSION')?.trim() || 'v21.0';
+    if (!/^v\d+\.\d+$/.test(version)) throw new Error('META_GRAPH_API_VERSION invalide.');
+    return `https://graph.facebook.com/${version}`;
+  }
+
+  private errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : 'Erreur inconnue';
+  }
+}
