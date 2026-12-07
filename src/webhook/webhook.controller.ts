@@ -22,6 +22,7 @@ import { AiService } from '../ai/ai.service';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
 import { MetaImportService } from '../meta-import/meta-import.service';
+import { CommentsService } from '../comments/comments.service';
 
 interface MetaWebhookPayload {
   object?: string;
@@ -56,6 +57,7 @@ export class WebhookController {
     private readonly productService: ProductService,
     private readonly platformService: PlatformService,
     private readonly metaImportService: MetaImportService,
+    private readonly commentsService: CommentsService,
   ) {}
 
   @Get()
@@ -161,6 +163,17 @@ export class WebhookController {
 
         try {
           const commentId = value.comment_id ?? value.id!;
+          const storedComment = await this.commentsService.upsertIncoming({
+            shopId,
+            platform: payload.object === 'instagram' ? 'instagram' : 'facebook',
+            commentId,
+            postId: value.post_id ?? null,
+            commenterId: value.from?.id ?? null,
+            commenterName: value.from?.name ?? 'Client',
+            message: value.message,
+          });
+          // Meta peut renvoyer plusieurs fois le même événement : ne pas répondre deux fois.
+          if (storedComment.status === 'responded') continue;
           const linkedProduct = value.post_id
             ? await this.productService.findByLinkedPostId(shopId, value.post_id)
             : null;
@@ -177,9 +190,16 @@ export class WebhookController {
 
           if (reply.trim()) {
             await this.replyToComment(commentId, reply, accessToken);
+            await this.commentsService.markResponded(shopId, commentId, reply);
+          } else {
+            await this.commentsService.markFailed(shopId, commentId, 'Aucune réponse générée par l’assistant IA.');
           }
         } catch (error) {
           processingFailed = true;
+          const commentId = value.comment_id ?? value.id;
+          if (commentId) {
+            await this.commentsService.markFailed(shopId, commentId, error instanceof Error ? error.message : 'Erreur inconnue');
+          }
           this.logger.error(`Erreur traitement commentaire (${value.comment_id ?? value.id})`, error);
         }
       }
