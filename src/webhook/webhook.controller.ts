@@ -153,7 +153,7 @@ export class WebhookController {
             change.field === 'comments' ||
             (change.field === 'feed' && value?.item === 'comment')
           ) ||
-          value?.verb !== 'add' ||
+          (payload.object !== 'instagram' && value?.verb !== 'add') ||
           !(value?.comment_id || value?.id) ||
           !(value?.message || value?.text)
         ) {
