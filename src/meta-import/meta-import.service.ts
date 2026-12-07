@@ -7,6 +7,7 @@ import { createHmac } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
+import { AiService } from '../ai/ai.service';
 import { CommentsService } from '../comments/comments.service';
 import { MetaPublication } from './meta-publication.schema';
 
@@ -57,6 +58,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     private readonly commentsService: CommentsService,
     private readonly platformService: PlatformService,
     private readonly productService: ProductService,
+    private readonly aiService: AiService,
     @InjectModel(MetaPublication.name)
     private readonly publicationModel: Model<MetaPublication>,
   ) {
@@ -69,7 +71,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     // Poll connected accounts periodically; Facebook feed webhooks remain event-driven.
     this.poller = setInterval(() => {
       void this.syncAllConnectedShops();
-    }, 15 * 60 * 1000);
+    }, 60 * 1000);
     this.poller.unref?.();
   }
 
@@ -108,7 +110,45 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       result.instagramCommentsImported = await this.syncInstagramComments(shopId, connection.instagramUserId, connection.accessToken);
     }
 
+    // Fallback when Meta does not deliver a comment webhook: process comments
+    // imported by the polling sync, including records left pending previously.
+    await this.processPendingComments(shopId, connection.accessToken);
+
     return result;
+  }
+
+  private async processPendingComments(shopId: string, accessToken: string): Promise<void> {
+    const pending = await this.commentsService.findPendingByShop(shopId, 100);
+    for (const comment of pending) {
+      try {
+        const linkedProduct = comment.postId
+          ? await this.productService.findByLinkedPostId(shopId, comment.postId)
+          : null;
+        const reply = await this.aiService.generateCustomerReply({
+          shopId,
+          senderId: comment.commenterId || comment.commentId,
+          userMessage: comment.message,
+          channel: 'comment',
+          contextProductHint: linkedProduct
+            ? `${linkedProduct.name} (Prix: ${linkedProduct.price}, Stock: ${linkedProduct.stockQuantity})`
+            : undefined,
+        });
+        if (!reply.trim()) {
+          await this.commentsService.markFailed(shopId, comment.commentId, 'Aucune réponse générée par l’assistant IA.');
+          continue;
+        }
+        const replyEdge = comment.platform === 'instagram' ? 'replies' : 'comments';
+        await axios.post(
+          `${this.getGraphUrl()}/${encodeURIComponent(comment.commentId)}/${replyEdge}`,
+          { message: reply },
+          { params: this.authParams(accessToken), timeout: 20000 },
+        );
+        await this.commentsService.markResponded(shopId, comment.commentId, reply);
+      } catch (error) {
+        await this.commentsService.markFailed(shopId, comment.commentId, this.errorMessage(error));
+        this.logger.error(`Réponse automatique impossible pour le commentaire ${comment.commentId}: ${this.errorMessage(error)}`);
+      }
+    }
   }
 
   async syncFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
