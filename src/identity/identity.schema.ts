@@ -102,6 +102,12 @@ export class Shop {
   @Prop()
   metaPageName?: string;
 
+  @Prop({ type: String, default: null, index: true })
+  metaInstagramUserId: string | null;
+
+  @Prop({ type: String, default: null })
+  metaInstagramUsername: string | null;
+
   @Prop({ select: false })
   encryptedMetaAccessToken?: string;
 
