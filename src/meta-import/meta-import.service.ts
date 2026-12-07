@@ -342,17 +342,17 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
   }
 
   private extractExplicitEuroSale(caption: string): ProductExtraction | null {
-    const salePattern = /(?:à\\s*vendre|a\\s*vendre|mise?\\s+en\\s+vente|en\\s+vente|for\\s+sale)/i;
+    const salePattern = /(?:à\s*vendre|a\s*vendre|mise?\s+en\s+vente|en\s+vente|for\s+sale)/i;
     if (!salePattern.test(caption)) return null;
 
-    const priceMatch = caption.match(/(?:€\\s*([0-9][0-9\\s.,]*)|([0-9][0-9\\s.,]*)\\s*(?:€|EUR)(?![A-Z]))/i);
+    const priceMatch = caption.match(/(?:€\s*([0-9][0-9\s.,]*)|([0-9][0-9\s.,]*)\s*(?:€|EUR)(?![A-Z]))/i);
     if (!priceMatch) return null;
 
-    const rawPrice = (priceMatch[1] ?? priceMatch[2] ?? '').replace(/\\s/g, '');
+    const rawPrice = (priceMatch[1] ?? priceMatch[2] ?? '').replace(/\s/g, '');
     let normalizedPrice = rawPrice;
     if (rawPrice.includes(',') && rawPrice.includes('.')) {
       normalizedPrice = rawPrice.lastIndexOf(',') > rawPrice.lastIndexOf('.')
-        ? rawPrice.replace(/\\./g, '').replace(',', '.')
+        ? rawPrice.replace(/\./g, '').replace(',', '.')
         : rawPrice.replace(/,/g, '');
     } else if (/[,.]/.test(rawPrice)) {
       const separator = rawPrice.includes(',') ? ',' : '.';
@@ -364,15 +364,15 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     const price = Number(normalizedPrice);
     if (!Number.isFinite(price) || price <= 0) return null;
 
-    const lines = caption.split(/\\r?\\n/).map((line) => line.trim()).filter(Boolean);
+    const lines = caption.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const saleLine = lines.find((line) => salePattern.test(line)) ?? '';
-    const saleMatch = saleLine.match(/(?:à\\s*vendre|a\\s*vendre|mise?\\s+en\\s+vente|en\\s+vente|for\\s+sale)\\s*[:：–—-]?\\s*(.*)/i);
+    const saleMatch = saleLine.match(/(?:à\s*vendre|a\s*vendre|mise?\s+en\s+vente|en\s+vente|for\s+sale)\s*[:：–—-]?\s*(.*)/i);
     const cleanName = (saleMatch?.[1] ?? '')
-      .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '')
-      .replace(/[^\\p{L}\\p{N} .'-]/gu, ' ')
-      .replace(/\\s+/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/[^\p{L}\p{N} .'-]/gu, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
-    const name = cleanName || lines.find((line) => /[\\p{L}]{3}/u.test(line) && !salePattern.test(line))?.slice(0, 120).trim();
+    const name = cleanName || lines.find((line) => /[\p{L}]{3}/u.test(line) && !salePattern.test(line))?.slice(0, 120).trim();
     if (!name) return null;
 
     return {
