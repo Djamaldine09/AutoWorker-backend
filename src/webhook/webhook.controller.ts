@@ -37,6 +37,7 @@ interface MetaWebhookPayload {
         item?: string;
         verb?: string;
         comment_id?: string;
+        id?: string;
         post_id?: string;
         message?: string;
         from?: { id?: string; name?: string };
@@ -131,7 +132,7 @@ export class WebhookController {
             userMessage: text,
           });
           if (reply.trim()) {
-            await this.sendDirectMessage(senderId, reply, accessToken);
+            await this.sendDirectMessage(senderId, reply, accessToken, payload.object === 'instagram' ? pageId : undefined);
           }
         } catch (error) {
           processingFailed = true;
@@ -143,9 +144,12 @@ export class WebhookController {
       for (const change of entry.changes ?? []) {
         const value = change.value;
         if (
-          change.field !== 'comments' ||
+          !(
+            change.field === 'comments' ||
+            (change.field === 'feed' && value?.item === 'comment')
+          ) ||
           value?.verb !== 'add' ||
-          !value?.comment_id ||
+          !(value?.comment_id || value?.id) ||
           !value?.message
         ) {
           continue;
@@ -155,6 +159,7 @@ export class WebhookController {
         if (value.from?.id === pageId) continue;
 
         try {
+          const commentId = value.comment_id ?? value.id!;
           const linkedProduct = value.post_id
             ? await this.productService.findByLinkedPostId(shopId, value.post_id)
             : null;
@@ -169,11 +174,11 @@ export class WebhookController {
           });
 
           if (reply.trim()) {
-            await this.replyToComment(value.comment_id, reply, accessToken);
+            await this.replyToComment(commentId, reply, accessToken);
           }
         } catch (error) {
           processingFailed = true;
-          this.logger.error(`Erreur traitement commentaire (${value.comment_id})`, error);
+          this.logger.error(`Erreur traitement commentaire (${value.comment_id ?? value.id})`, error);
         }
       }
 
@@ -217,9 +222,13 @@ export class WebhookController {
     recipientId: string,
     text: string,
     accessToken: string,
+    instagramAccountId?: string,
   ): Promise<void> {
+    const endpoint = instagramAccountId
+      ? `${this.getGraphUrl()}/${encodeURIComponent(instagramAccountId)}/messages`
+      : `${this.getGraphUrl()}/me/messages`;
     await axios.post(
-      `${this.getGraphUrl()}/me/messages`,
+      endpoint,
       {
         recipient: { id: recipientId },
         message: { text },
