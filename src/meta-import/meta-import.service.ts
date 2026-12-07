@@ -8,6 +8,16 @@ import type { Model } from 'mongoose';
 import { PlatformService } from '../identity/platform.service';
 import { MetaPublication } from './meta-publication.schema';
 
+interface FacebookPostsResponse {
+  data?: FacebookPost[];
+  paging?: { cursors?: { after?: string } };
+}
+
+interface InstagramMediaResponse {
+  data?: InstagramMedia[];
+  paging?: { cursors?: { after?: string } };
+}
+
 interface FacebookPost {
   id?: string;
   message?: string;
@@ -94,56 +104,75 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
 
   async syncFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
     const url = `${this.getGraphUrl()}/${encodeURIComponent(pageId)}/published_posts`;
-    const { data } = await axios.get<{ data?: FacebookPost[] }>(url, {
-      params: {
-        fields: 'id,message,permalink_url,created_time,full_picture',
-        limit: 50,
-        ...this.authParams(accessToken),
-      },
-      timeout: 20000,
-    });
-
+    let after: string | undefined;
     let imported = 0;
-    for (const post of data.data ?? []) {
-      if (!post.id) continue;
-      const created = await this.savePublication({
-        shopId,
-        platform: 'facebook',
-        sourcePostId: post.id,
-        caption: post.message ?? '',
-        mediaUrl: post.full_picture ?? null,
-        permalink: post.permalink_url ?? null,
-        publishedAt: post.created_time ? new Date(post.created_time) : null,
+
+    // Bound the first import to 10 pages (up to 1,000 posts) to protect API quotas.
+    for (let pageNumber = 0; pageNumber < 10; pageNumber += 1) {
+      const { data } = await axios.get<FacebookPostsResponse>(url, {
+        params: {
+          fields: 'id,message,permalink_url,created_time,full_picture',
+          limit: 100,
+          after,
+          ...this.authParams(accessToken),
+        },
+        timeout: 20000,
       });
-      if (created) imported += 1;
+
+      for (const post of data.data ?? []) {
+        if (!post.id) continue;
+        const created = await this.savePublication({
+          shopId,
+          platform: 'facebook',
+          sourcePostId: post.id,
+          caption: post.message ?? '',
+          mediaUrl: post.full_picture ?? null,
+          permalink: post.permalink_url ?? null,
+          publishedAt: post.created_time ? new Date(post.created_time) : null,
+        });
+        if (created) imported += 1;
+      }
+
+      const nextAfter = data.paging?.cursors?.after;
+      if (!nextAfter || nextAfter === after || (data.data?.length ?? 0) < 100) break;
+      after = nextAfter;
     }
     return imported;
   }
 
   async syncInstagramAccount(shopId: string, instagramUserId: string, accessToken: string): Promise<number> {
     const url = `${this.getGraphUrl()}/${encodeURIComponent(instagramUserId)}/media`;
-    const { data } = await axios.get<{ data?: InstagramMedia[] }>(url, {
-      params: {
-        fields: 'id,caption,media_type,media_url,permalink,timestamp',
-        limit: 50,
-        ...this.authParams(accessToken),
-      },
-      timeout: 20000,
-    });
-
+    let after: string | undefined;
     let imported = 0;
-    for (const media of data.data ?? []) {
-      if (!media.id) continue;
-      const created = await this.savePublication({
-        shopId,
-        platform: 'instagram',
-        sourcePostId: media.id,
-        caption: media.caption ?? '',
-        mediaUrl: media.media_url ?? null,
-        permalink: media.permalink ?? null,
-        publishedAt: media.timestamp ? new Date(media.timestamp) : null,
+
+    for (let pageNumber = 0; pageNumber < 10; pageNumber += 1) {
+      const { data } = await axios.get<InstagramMediaResponse>(url, {
+        params: {
+          fields: 'id,caption,media_type,media_url,permalink,timestamp',
+          limit: 100,
+          after,
+          ...this.authParams(accessToken),
+        },
+        timeout: 20000,
       });
-      if (created) imported += 1;
+
+      for (const media of data.data ?? []) {
+        if (!media.id) continue;
+        const created = await this.savePublication({
+          shopId,
+          platform: 'instagram',
+          sourcePostId: media.id,
+          caption: media.caption ?? '',
+          mediaUrl: media.media_url ?? null,
+          permalink: media.permalink ?? null,
+          publishedAt: media.timestamp ? new Date(media.timestamp) : null,
+        });
+        if (created) imported += 1;
+      }
+
+      const nextAfter = data.paging?.cursors?.after;
+      if (!nextAfter || nextAfter === after || (data.data?.length ?? 0) < 100) break;
+      after = nextAfter;
     }
     return imported;
   }
