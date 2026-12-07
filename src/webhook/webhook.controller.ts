@@ -114,7 +114,7 @@ export class WebhookController {
         (entry.changes ?? []).some((change) => change.field === 'feed')
       ) {
         try {
-          await this.metaImportService.syncFacebookPage(shopId, pageId, accessToken);
+          await this.metaImportService.syncRecentFacebookPage(shopId, pageId, accessToken);
         } catch (error) {
           processingFailed = true;
           this.logger.error(`Erreur synchronisation des publications Facebook (${pageId})`, error);
