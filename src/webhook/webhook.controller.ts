@@ -130,7 +130,9 @@ export class WebhookController {
             senderId,
             userMessage: text,
           });
-          await this.sendDirectMessage(senderId, reply, accessToken);
+          if (reply.trim()) {
+            await this.sendDirectMessage(senderId, reply, accessToken);
+          }
         } catch (error) {
           processingFailed = true;
           this.logger.error(`Erreur traitement DM (${senderId})`, error);
@@ -166,7 +168,9 @@ export class WebhookController {
               : undefined,
           });
 
-          await this.replyToComment(value.comment_id, reply, accessToken);
+          if (reply.trim()) {
+            await this.replyToComment(value.comment_id, reply, accessToken);
+          }
         } catch (error) {
           processingFailed = true;
           this.logger.error(`Erreur traitement commentaire (${value.comment_id})`, error);

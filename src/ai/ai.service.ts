@@ -104,6 +104,13 @@ export class AiService {
   }): Promise<string> {
     const { shopId, senderId, userMessage, contextProductHint } = params;
 
+    // Respecte le transfert humain et la fermeture : aucune réponse IA ne doit partir.
+    const conversationStatus = await this.conversationService.getStatus(shopId, senderId);
+    if (conversationStatus !== 'ai_handling') {
+      await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
+      return '';
+    }
+
     // 1. Récupère l'historique récent depuis MongoDB
     const history = await this.conversationService.getRecentHistoryAsGeminiContents(
       shopId,
