@@ -167,7 +167,7 @@ export class AiService {
     ];
 
     const response = await this.ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents,
       config: {
         systemInstruction,
@@ -289,7 +289,7 @@ export class AiService {
       };
 
       const followUpResponse = await this.ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: [
           ...contents,
           modelTurnContent,
