@@ -30,6 +30,15 @@ export class ConversationService {
       .exec();
   }
 
+  async getStatus(shopId: string, senderId: string): Promise<ConversationStatus> {
+    const conversation = await this.conversationModel
+      .findOne({ shopId, senderId })
+      .select({ status: 1 })
+      .lean()
+      .exec();
+    return conversation?.status ?? 'ai_handling';
+  }
+
   async updateStatus(
     shopId: string,
     conversationId: string,
