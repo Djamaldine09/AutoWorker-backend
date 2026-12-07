@@ -130,6 +130,7 @@ export class WebhookController {
             shopId,
             senderId,
             userMessage: text,
+            channel: 'direct_message',
           });
           if (reply.trim()) {
             await this.sendDirectMessage(senderId, reply, accessToken, payload.object === 'instagram' ? pageId : undefined);
@@ -168,6 +169,7 @@ export class WebhookController {
             shopId,
             senderId: value.from?.id ?? commentId,
             userMessage: value.message,
+            channel: 'comment',
             contextProductHint: linkedProduct
               ? `${linkedProduct.name} (Prix: ${linkedProduct.price}, Stock: ${linkedProduct.stockQuantity})`
               : undefined,
