@@ -368,7 +368,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     const saleLine = lines.find((line) => salePattern.test(line)) ?? '';
     const saleMatch = saleLine.match(/(?:à\s*vendre|a\s*vendre|mise?\s+en\s+vente|en\s+vente|for\s+sale)\s*[:：–—-]?\s*(.*)/i);
     const cleanName = (saleMatch?.[1] ?? '')
-      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+      .replace(/\p{Extended_Pictographic}/gu, '')
       .replace(/[^\p{L}\p{N} .'-]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
