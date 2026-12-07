@@ -7,6 +7,7 @@ import { createHmac } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
+import { CommentsService } from '../comments/comments.service';
 import { MetaPublication } from './meta-publication.schema';
 
 interface FacebookPostsResponse {
@@ -53,6 +54,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly configService: ConfigService,
+    private readonly commentsService: CommentsService,
     private readonly platformService: PlatformService,
     private readonly productService: ProductService,
     @InjectModel(MetaPublication.name)
@@ -86,6 +88,8 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       facebookImported: 0,
       instagramImported: 0,
       instagramLinked: Boolean(connection.instagramUserId),
+      facebookCommentsImported: 0,
+      instagramCommentsImported: 0,
     };
 
     result.facebookImported = await this.syncFacebookPage(
@@ -93,6 +97,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       connection.pageId,
       connection.accessToken,
     );
+    result.facebookCommentsImported = await this.syncFacebookComments(shopId, connection.pageId, connection.accessToken);
 
     if (connection.instagramUserId) {
       result.instagramImported = await this.syncInstagramAccount(
@@ -100,6 +105,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
         connection.instagramUserId,
         connection.accessToken,
       );
+      result.instagramCommentsImported = await this.syncInstagramComments(shopId, connection.instagramUserId, connection.accessToken);
     }
 
     return result;
@@ -176,6 +182,79 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       const nextAfter = data.paging?.cursors?.after;
       if (!nextAfter || nextAfter === after || (data.data?.length ?? 0) < 100) break;
       after = nextAfter;
+    }
+    return imported;
+  }
+
+  async syncFacebookComments(shopId: string, pageId: string, accessToken: string): Promise<number> {
+    const postsUrl = `${this.getGraphUrl()}/${encodeURIComponent(pageId)}/published_posts`;
+    let after: string | undefined;
+    let imported = 0;
+    for (let page = 0; page < 5; page += 1) {
+      const { data } = await axios.get<FacebookPostsResponse>(postsUrl, {
+        params: { fields: 'id', limit: 50, after, ...this.authParams(accessToken) }, timeout: 20000,
+      });
+      for (const post of data.data ?? []) {
+        if (!post.id) continue;
+        let commentAfter: string | undefined;
+        for (let commentPage = 0; commentPage < 5; commentPage += 1) {
+          const { data: comments } = await axios.get<{ data?: Array<{ id?: string; message?: string; from?: { id?: string; name?: string }; created_time?: string }>; paging?: { cursors?: { after?: string } } }>(
+            `${this.getGraphUrl()}/${encodeURIComponent(post.id)}/comments`,
+            { params: { fields: 'id,message,from,created_time', limit: 100, after: commentAfter, ...this.authParams(accessToken) }, timeout: 20000 },
+          );
+          for (const comment of comments.data ?? []) {
+            if (!comment.id || !comment.message?.trim()) continue;
+            await this.commentsService.upsertIncoming({
+              shopId, platform: 'facebook', commentId: comment.id, postId: post.id,
+              commenterId: comment.from?.id ?? null, commenterName: comment.from?.name ?? 'Client',
+              message: comment.message,
+            });
+            imported += 1;
+          }
+          const next = comments.paging?.cursors?.after;
+          if (!next || next === commentAfter || (comments.data?.length ?? 0) < 100) break;
+          commentAfter = next;
+        }
+      }
+      const next = data.paging?.cursors?.after;
+      if (!next || next === after || (data.data?.length ?? 0) < 50) break;
+      after = next;
+    }
+    return imported;
+  }
+
+  async syncInstagramComments(shopId: string, instagramUserId: string, accessToken: string): Promise<number> {
+    const mediaUrl = `${this.getGraphUrl()}/${encodeURIComponent(instagramUserId)}/media`;
+    let after: string | undefined;
+    let imported = 0;
+    for (let page = 0; page < 5; page += 1) {
+      const { data } = await axios.get<InstagramMediaResponse>(mediaUrl, {
+        params: { fields: 'id', limit: 50, after, ...this.authParams(accessToken) }, timeout: 20000,
+      });
+      for (const media of data.data ?? []) {
+        if (!media.id) continue;
+        let commentAfter: string | undefined;
+        for (let commentPage = 0; commentPage < 5; commentPage += 1) {
+          const { data: comments } = await axios.get<{ data?: Array<{ id?: string; text?: string; username?: string; timestamp?: string }>; paging?: { cursors?: { after?: string } } }>(
+            `${this.getGraphUrl()}/${encodeURIComponent(media.id)}/comments`,
+            { params: { fields: 'id,text,username,timestamp', limit: 100, after: commentAfter, ...this.authParams(accessToken) }, timeout: 20000 },
+          );
+          for (const comment of comments.data ?? []) {
+            if (!comment.id || !comment.text?.trim()) continue;
+            await this.commentsService.upsertIncoming({
+              shopId, platform: 'instagram', commentId: comment.id, postId: media.id,
+              commenterName: comment.username ?? 'Client', message: comment.text,
+            });
+            imported += 1;
+          }
+          const next = comments.paging?.cursors?.after;
+          if (!next || next === commentAfter || (comments.data?.length ?? 0) < 100) break;
+          commentAfter = next;
+        }
+      }
+      const next = data.paging?.cursors?.after;
+      if (!next || next === after || (data.data?.length ?? 0) < 50) break;
+      after = next;
     }
     return imported;
   }
