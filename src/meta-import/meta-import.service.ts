@@ -67,11 +67,12 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    // Instagram does not expose a generic "new feed post" webhook.
-    // Poll connected accounts periodically; Facebook feed webhooks remain event-driven.
+    // Facebook publications are event-driven through the Page feed webhook.
+    // Instagram has no generic new-publication webhook, so check its latest media every minute.
+    void this.syncAllConnectedShops();
     this.poller = setInterval(() => {
       void this.syncAllConnectedShops();
-    }, 5 * 60 * 1000);
+    }, 60 * 1000);
     this.poller.unref?.();
   }
 
@@ -149,6 +150,74 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(`Réponse automatique impossible pour le commentaire ${comment.commentId}: ${this.errorMessage(error)}`);
       }
     }
+  }
+
+  /**
+   * Lightweight background sync: only inspect the newest publications.
+   * Historical import remains available through syncFacebookPage/syncInstagramAccount.
+   */
+  async syncRecentFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
+    const { data } = await axios.get<FacebookPostsResponse>(
+      `${this.getGraphUrl()}/${encodeURIComponent(pageId)}/published_posts`,
+      {
+        params: {
+          fields: 'id,message,permalink_url,created_time,full_picture',
+          limit: 25,
+          ...this.authParams(accessToken),
+        },
+        timeout: 20000,
+      },
+    );
+
+    let imported = 0;
+    for (const post of data.data ?? []) {
+      if (!post.id) continue;
+      const created = await this.savePublication({
+        shopId,
+        platform: 'facebook',
+        sourcePostId: post.id,
+        caption: post.message ?? '',
+        mediaUrl: post.full_picture ?? null,
+        permalink: post.permalink_url ?? null,
+        publishedAt: post.created_time ? new Date(post.created_time) : null,
+      });
+      if (created) imported += 1;
+    }
+    return imported;
+  }
+
+  private async syncRecentInstagramAccount(
+    shopId: string,
+    instagramUserId: string,
+    accessToken: string,
+  ): Promise<number> {
+    const { data } = await axios.get<InstagramMediaResponse>(
+      `${this.getGraphUrl()}/${encodeURIComponent(instagramUserId)}/media`,
+      {
+        params: {
+          fields: 'id,caption,media_type,media_url,permalink,timestamp',
+          limit: 25,
+          ...this.authParams(accessToken),
+        },
+        timeout: 20000,
+      },
+    );
+
+    let imported = 0;
+    for (const media of data.data ?? []) {
+      if (!media.id) continue;
+      const created = await this.savePublication({
+        shopId,
+        platform: 'instagram',
+        sourcePostId: media.id,
+        caption: media.caption ?? '',
+        mediaUrl: media.media_url ?? null,
+        permalink: media.permalink ?? null,
+        publishedAt: media.timestamp ? new Date(media.timestamp) : null,
+      });
+      if (created) imported += 1;
+    }
+    return imported;
   }
 
   async syncFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
@@ -316,10 +385,23 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       const connections = await this.platformService.listMetaConnectionsForSync();
       for (const connection of connections) {
         try {
-          await this.syncShop(connection.shopId);
+          // Keep background requests small: comments are handled by their webhooks
+          // and the manual full sync remains available for initial/history recovery.
+          await this.syncRecentFacebookPage(
+            connection.shopId,
+            connection.pageId,
+            connection.accessToken,
+          );
+          if (connection.instagramUserId) {
+            await this.syncRecentInstagramAccount(
+              connection.shopId,
+              connection.instagramUserId,
+              connection.accessToken,
+            );
+          }
         } catch (error) {
           this.logger.warn(
-            `Synchronisation Meta échouée pour la boutique ${connection.shopId}: ${this.errorMessage(error)}`,
+            `Synchronisation automatique Meta échouée pour la boutique ${connection.shopId}: ${this.errorMessage(error)}`,
           );
         }
       }
