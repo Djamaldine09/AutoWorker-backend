@@ -10,7 +10,7 @@ export class CommentsController {
   constructor(private readonly commentsService: CommentsService) {}
 
   @Get()
-  @Roles('shop_owner', 'conseiller')
+  @Roles('super_admin', 'shop_owner', 'conseiller')
   findByShop(@CurrentUser() user: AuthenticatedUser, @Query('shopId') requestedShopId?: string) {
     if (user.role === 'super_admin') {
       if (!requestedShopId?.trim()) throw new BadRequestException('shopId est requis.');
