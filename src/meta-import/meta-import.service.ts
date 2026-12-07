@@ -219,31 +219,41 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     publishedAt: Date | null;
   }): Promise<boolean> {
     const extraction = await this.extractProduct(input.caption);
-    const result = await this.publicationModel.updateOne(
-      {
-        shopId: input.shopId,
-        platform: input.platform,
-        sourcePostId: input.sourcePostId,
-      },
-      {
-        $setOnInsert: {
-          ...input,
-          isProductCandidate: extraction.isProduct,
-          extractedName: extraction.name,
-          extractedPrice: extraction.price,
-          extractedCurrency: extraction.currency,
-          extractedDescription: extraction.description,
-          extractionConfidence: extraction.confidence,
-          status: extraction.isProduct ? 'pending_review' : 'ignored',
-        },
-      },
-      { upsert: true },
-    );
+    const publicationFilter = {
+      shopId: input.shopId,
+      platform: input.platform,
+      sourcePostId: input.sourcePostId,
+    };
+    const existing = await this.publicationModel.findOne(publicationFilter).exec();
 
-    if (result.upsertedCount !== 1) return false;
+    // Re-evaluate previously ignored posts on the next sync, but never overwrite a
+    // publication already imported or awaiting manual review.
+    if (existing && existing.status !== 'ignored') return false;
 
-    // Only auto-create a catalogue item when Gemini finds both a name and an explicit
-    // price with high confidence. Stock is deliberately zero until the shop confirms it.
+    const extractedFields = {
+      ...input,
+      isProductCandidate: extraction.isProduct,
+      extractedName: extraction.name,
+      extractedPrice: extraction.price,
+      extractedCurrency: extraction.currency,
+      extractedDescription: extraction.description,
+      extractionConfidence: extraction.confidence,
+      status: extraction.isProduct ? 'pending_review' : 'ignored',
+    };
+
+    if (existing) {
+      await this.publicationModel.updateOne(publicationFilter, { $set: extractedFields });
+    } else {
+      const result = await this.publicationModel.updateOne(
+        publicationFilter,
+        { $setOnInsert: extractedFields },
+        { upsert: true },
+      );
+      if (result.upsertedCount !== 1) return false;
+    }
+
+    // Only auto-create a catalogue item when a name and an explicit EUR price are
+    // supported by strong evidence. Stock remains zero until the shop confirms it.
     if (
       extraction.isProduct &&
       extraction.name &&
@@ -280,7 +290,12 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       description: null,
       confidence: 0,
     };
-    if (!this.ai || !caption.trim()) return empty;
+    if (!caption.trim()) return empty;
+
+    // Deterministic fallback for clear sale posts. It recognizes common French sale
+    // wording and explicit EUR prices even when the AI response is incomplete.
+    const explicitEuroSale = this.extractExplicitEuroSale(caption);
+    if (!this.ai) return explicitEuroSale ?? empty;
 
     try {
       const response = await this.ai.models.generateContent({
@@ -297,7 +312,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
         : null;
       const currency = parsed.currency === 'EUR' || parsed.currency === 'MGA' || parsed.currency === 'OTHER' ? parsed.currency : null;
       const isProduct = parsed.isProduct === true && typeof parsed.name === 'string' && Boolean(parsed.name.trim());
-      return {
+      const aiExtraction: ProductExtraction = {
         isProduct,
         name: isProduct ? parsed.name!.trim().slice(0, 120) : null,
         price,
@@ -307,10 +322,67 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
           ? Math.min(1, Math.max(0, parsed.confidence))
           : 0,
       };
+
+      if (explicitEuroSale) {
+        return {
+          ...aiExtraction,
+          isProduct: true,
+          name: explicitEuroSale.name,
+          price: explicitEuroSale.price,
+          currency: 'EUR',
+          description: aiExtraction.description ?? caption.slice(0, 1000),
+          confidence: Math.max(aiExtraction.confidence, explicitEuroSale.confidence),
+        };
+      }
+      return aiExtraction;
     } catch (error) {
       this.logger.warn(`Extraction Gemini ignorée: ${this.errorMessage(error)}`);
-      return empty;
+      return explicitEuroSale ?? empty;
     }
+  }
+
+  private extractExplicitEuroSale(caption: string): ProductExtraction | null {
+    const salePattern = /(?:à\\s*vendre|a\\s*vendre|mise?\\s+en\\s+vente|en\\s+vente|for\\s+sale)/i;
+    if (!salePattern.test(caption)) return null;
+
+    const priceMatch = caption.match(/(?:€\\s*([0-9][0-9\\s.,]*)|([0-9][0-9\\s.,]*)\\s*(?:€|EUR)(?![A-Z]))/i);
+    if (!priceMatch) return null;
+
+    const rawPrice = (priceMatch[1] ?? priceMatch[2] ?? '').replace(/\\s/g, '');
+    let normalizedPrice = rawPrice;
+    if (rawPrice.includes(',') && rawPrice.includes('.')) {
+      normalizedPrice = rawPrice.lastIndexOf(',') > rawPrice.lastIndexOf('.')
+        ? rawPrice.replace(/\\./g, '').replace(',', '.')
+        : rawPrice.replace(/,/g, '');
+    } else if (/[,.]/.test(rawPrice)) {
+      const separator = rawPrice.includes(',') ? ',' : '.';
+      const parts = rawPrice.split(separator);
+      normalizedPrice = parts[parts.length - 1].length === 3
+        ? parts.join('')
+        : rawPrice.replace(separator, '.');
+    }
+    const price = Number(normalizedPrice);
+    if (!Number.isFinite(price) || price <= 0) return null;
+
+    const lines = caption.split(/\\r?\\n/).map((line) => line.trim()).filter(Boolean);
+    const saleLine = lines.find((line) => salePattern.test(line)) ?? '';
+    const saleMatch = saleLine.match(/(?:à\\s*vendre|a\\s*vendre|mise?\\s+en\\s+vente|en\\s+vente|for\\s+sale)\\s*[:：–—-]?\\s*(.*)/i);
+    const cleanName = (saleMatch?.[1] ?? '')
+      .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '')
+      .replace(/[^\\p{L}\\p{N} .'-]/gu, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim();
+    const name = cleanName || lines.find((line) => /[\\p{L}]{3}/u.test(line) && !salePattern.test(line))?.slice(0, 120).trim();
+    if (!name) return null;
+
+    return {
+      isProduct: true,
+      name: name.slice(0, 120),
+      price,
+      currency: 'EUR',
+      description: caption.slice(0, 1000),
+      confidence: 0.92,
+    };
   }
 
   private authParams(accessToken: string) {
