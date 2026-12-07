@@ -6,6 +6,7 @@ import axios from 'axios';
 import { createHmac } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { PlatformService } from '../identity/platform.service';
+import { ProductService } from '../products/products.service';
 import { MetaPublication } from './meta-publication.schema';
 
 interface FacebookPostsResponse {
@@ -52,6 +53,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly configService: ConfigService,
     private readonly platformService: PlatformService,
+    private readonly productService: ProductService,
     @InjectModel(MetaPublication.name)
     private readonly publicationModel: Model<MetaPublication>,
   ) {
@@ -235,7 +237,35 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       },
       { upsert: true },
     );
-    return result.upsertedCount === 1;
+
+    if (result.upsertedCount !== 1) return false;
+
+    // Only auto-create a catalogue item when Gemini finds both a name and an explicit
+    // price with high confidence. Stock is deliberately zero until the shop confirms it.
+    if (
+      extraction.isProduct &&
+      extraction.name &&
+      extraction.price !== null &&
+      extraction.confidence >= 0.85
+    ) {
+      try {
+        await this.productService.create({
+          shopId: input.shopId,
+          name: extraction.name,
+          price: extraction.price,
+          stockQuantity: 0,
+          linkedPostIds: [input.sourcePostId],
+        });
+        await this.publicationModel.updateOne(
+          { shopId: input.shopId, platform: input.platform, sourcePostId: input.sourcePostId },
+          { $set: { status: 'imported' } },
+        );
+      } catch (error) {
+        this.logger.warn(`Produit détecté mais non ajouté au catalogue: ${this.errorMessage(error)}`);
+      }
+    }
+
+    return true;
   }
 
   private async extractProduct(caption: string): Promise<ProductExtraction> {
