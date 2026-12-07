@@ -418,7 +418,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const response = await this.ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: [
           'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), currency (EUR|MGA|OTHER|null), description (string|null), confidence (number entre 0 et 1). Détecte la devise uniquement si elle est explicitement écrite (€ ou EUR, Ar ou MGA) ; sinon currency=null. Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
           caption.slice(0, 5000),
