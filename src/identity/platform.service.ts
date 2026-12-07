@@ -1,0 +1,448 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { Order, OrderDocument } from '../orders/orders.schema';
+import { Conversation, ConversationDocument } from '../conversations/conversations.schema';
+import { AuthService } from './auth.service';
+import { CryptoService } from './crypto.service';
+import { Invitation, Shop, User } from './identity.schema';
+import type {
+  ShopDocument,
+  ShopStatus,
+  StoredSubscriptionStatus,
+  UserDocument,
+} from './identity.schema';
+import type { DeliveryZone } from './identity.schema';
+import type { AuthenticatedUser } from './auth.decorators';
+
+export interface DeliveryZoneInput {
+  name: string;
+  fee: number;
+}
+
+@Injectable()
+export class PlatformService {
+  constructor(
+    @InjectModel(Shop.name)
+    private readonly shopModel: Model<ShopDocument>,
+    @InjectModel(User.name)
+    private readonly userModel: Model<UserDocument>,
+    @InjectModel(Invitation.name)
+    private readonly invitationModel: Model<Invitation>,
+    @InjectModel(Order.name)
+    private readonly orderModel: Model<OrderDocument>,
+    @InjectModel(Conversation.name)
+    private readonly conversationModel: Model<ConversationDocument>,
+    private readonly authService: AuthService,
+    private readonly cryptoService: CryptoService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  async createShop(input: { name: string; ownerEmail: string; invitedBy: string }) {
+    if (
+      typeof input.name !== 'string' ||
+      !input.name.trim() ||
+      typeof input.ownerEmail !== 'string' ||
+      !this.isEmail(input.ownerEmail)
+    ) {
+      throw new BadRequestException('Nom de boutique ou adresse e-mail invalide.');
+    }
+
+    const ownerEmail = input.ownerEmail.trim().toLowerCase();
+    if (await this.userModel.exists({ email: ownerEmail })) {
+      throw new ConflictException('Un compte existe déjà pour cette adresse e-mail.');
+    }
+    if (
+      await this.invitationModel.exists({
+        email: ownerEmail,
+        acceptedAt: null,
+        expiresAt: { $gt: new Date() },
+      })
+    ) {
+      throw new ConflictException(
+        'Une invitation est déjà en attente pour cette adresse e-mail.',
+      );
+    }
+
+    const shop = await this.shopModel.create({
+      name: input.name.trim(),
+      ownerEmail,
+      status: 'active',
+      subscriptionStatus: 'inactive',
+    });
+
+    const invite = await this.authService.createInvitation({
+      email: ownerEmail,
+      role: 'shop_owner',
+      shopId: String(shop._id),
+      invitedBy: input.invitedBy,
+    });
+
+    return {
+      shop: this.toSafeShop(shop),
+      invitationUrl: this.invitationUrl(invite.token),
+      invitationExpiresAt: invite.expiresAt,
+    };
+  }
+
+  async listShops() {
+    const shops = await this.shopModel
+      .find()
+      .select(
+        'name ownerEmail status subscriptionStatus stripePriceId metaPageId lastWebhookAt lastWebhookStatus createdAt',
+      )
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean()
+      .exec();
+    return shops.map((shop) => ({
+      ...shop,
+      id: String(shop._id),
+      metaConnected: Boolean(shop.metaPageId),
+    }));
+  }
+
+  async setShopStatus(shopId: string, status: ShopStatus) {
+    if (status !== 'active' && status !== 'suspended') {
+      throw new BadRequestException('Statut de boutique invalide.');
+    }
+
+    const shop = await this.shopModel
+      .findByIdAndUpdate(shopId, { $set: { status } }, { new: true })
+      .exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+    return this.toSafeShop(shop);
+  }
+
+  async getGlobalOverview() {
+    const [
+      totalShops,
+      activeShops,
+      suspendedShops,
+      totalUsers,
+      totalOrders,
+      messageTotals,
+      connectedShops,
+      lastWebhook,
+    ] = await Promise.all([
+      this.shopModel.countDocuments().exec(),
+      this.shopModel.countDocuments({ status: 'active' }).exec(),
+      this.shopModel.countDocuments({ status: 'suspended' }).exec(),
+      this.userModel.countDocuments({ active: true }).exec(),
+      this.orderModel.countDocuments().exec(),
+      this.conversationModel
+        .aggregate<{ total: number }>([
+          { $unwind: '$messages' },
+          { $count: 'total' },
+        ])
+        .exec(),
+      this.shopModel
+        .countDocuments({
+          metaPageId: { $ne: null },
+          encryptedMetaAccessToken: { $ne: null },
+        })
+        .exec(),
+      this.shopModel
+        .findOne({ lastWebhookAt: { $ne: null } })
+        .select('lastWebhookAt lastWebhookStatus metaPageName')
+        .sort({ lastWebhookAt: -1 })
+        .lean()
+        .exec(),
+    ]);
+
+    return {
+      totalShops,
+      activeShops,
+      suspendedShops,
+      totalUsers,
+      totalOrders,
+      messagesProcessed: messageTotals[0]?.total ?? 0,
+      connectedMetaPages: connectedShops,
+      webhooks: {
+        configured: Boolean(this.configService.get<string>('META_VERIFY_TOKEN')),
+        lastReceivedAt: lastWebhook?.lastWebhookAt ?? null,
+        lastStatus: lastWebhook?.lastWebhookStatus ?? 'unknown',
+        lastPageName: lastWebhook?.metaPageName ?? null,
+      },
+      globalConfiguration: this.getGlobalConfigurationStatus(),
+    };
+  }
+
+  getGlobalConfigurationStatus() {
+    return {
+      geminiConfigured: Boolean(this.configService.get<string>('GEMINI_API_KEY')),
+      metaAppConfigured: Boolean(
+        this.configService.get<string>('META_APP_ID') &&
+          this.configService.get<string>('META_APP_SECRET') &&
+          this.configService.get<string>('META_VERIFY_TOKEN'),
+      ),
+      stripeConfigured: Boolean(
+        this.configService.get<string>('STRIPE_SECRET_KEY') &&
+          this.configService.get<string>('STRIPE_PRICE_IDS')?.split(',').some((id) => id.trim()) &&
+          this.configService.get<string>('STRIPE_WEBHOOK_SECRET'),
+      ),
+      secretsManagedBy: 'environment',
+    };
+  }
+
+  async getShopSettings(shopId: string) {
+    const shop = await this.findShop(shopId);
+    return {
+      id: String(shop._id),
+      name: shop.name,
+      ownerEmail: shop.ownerEmail,
+      status: shop.status,
+      subscriptionStatus: shop.subscriptionStatus,
+      deliveryZones: shop.deliveryZones,
+      paymentInstructions: shop.paymentInstructions,
+      meta: {
+        connected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
+        pageId: shop.metaPageId,
+        pageName: shop.metaPageName,
+        connectedAt: shop.metaConnectedAt,
+      },
+    };
+  }
+
+  async updateShopSettings(
+    shopId: string,
+    input: {
+      name?: string;
+      deliveryZones?: DeliveryZoneInput[];
+      paymentInstructions?: string;
+    },
+  ) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new BadRequestException('Paramètres de boutique invalides.');
+    }
+
+    const update: {
+      name?: string;
+      deliveryZones?: DeliveryZone[];
+      paymentInstructions?: string;
+    } = {};
+
+    if (input.name !== undefined) {
+      if (typeof input.name !== 'string' || !input.name.trim()) {
+        throw new BadRequestException('Le nom de la boutique ne peut pas être vide.');
+      }
+      update.name = input.name.trim();
+    }
+
+    if (input.paymentInstructions !== undefined) {
+      if (
+        typeof input.paymentInstructions !== 'string' ||
+        input.paymentInstructions.length > 2000
+      ) {
+        throw new BadRequestException('Les instructions de paiement sont invalides.');
+      }
+      update.paymentInstructions = input.paymentInstructions.trim();
+    }
+
+    if (input.deliveryZones !== undefined) {
+      if (
+        !Array.isArray(input.deliveryZones) ||
+        input.deliveryZones.length > 50 ||
+        input.deliveryZones.some(
+          (zone) =>
+            !zone ||
+            typeof zone.name !== 'string' ||
+            !zone.name.trim() ||
+            typeof zone.fee !== 'number' ||
+            !Number.isFinite(zone.fee) ||
+            zone.fee < 0,
+        )
+      ) {
+        throw new BadRequestException('Les zones et tarifs de livraison sont invalides.');
+      }
+      update.deliveryZones = input.deliveryZones.map((zone) => ({
+        name: zone.name.trim(),
+        fee: zone.fee,
+      }));
+    }
+
+    if (Object.keys(update).length === 0) {
+      throw new BadRequestException('Aucun paramètre à modifier.');
+    }
+
+    const shop = await this.shopModel
+      .findByIdAndUpdate(shopId, { $set: update }, { new: true })
+      .exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+    return this.getShopSettings(String(shop._id));
+  }
+
+  async connectMeta(
+    shopId: string,
+    input: { pageId: string; pageName: string; accessToken: string },
+  ) {
+    if (
+      !input ||
+      typeof input.pageId !== 'string' ||
+      !input.pageId.trim() ||
+      typeof input.pageName !== 'string' ||
+      !input.pageName.trim() ||
+      typeof input.accessToken !== 'string' ||
+      input.accessToken.length < 20
+    ) {
+      throw new BadRequestException('Les informations de connexion Meta sont invalides.');
+    }
+
+    const shop = await this.shopModel.findById(shopId).exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+
+    const existingPage = await this.shopModel
+      .findOne({ metaPageId: input.pageId.trim(), _id: { $ne: shop._id } })
+      .exec();
+    if (existingPage) {
+      throw new ConflictException('Cette page Meta est déjà liée à une autre boutique.');
+    }
+
+    shop.metaPageId = input.pageId.trim();
+    shop.metaPageName = input.pageName.trim();
+    shop.encryptedMetaAccessToken = this.cryptoService.encrypt(input.accessToken);
+    shop.metaConnectedAt = new Date();
+    await shop.save();
+    return this.getShopSettings(shopId);
+  }
+
+  async inviteCollaborator(
+    shopId: string,
+    invitedBy: AuthenticatedUser,
+    input: { email: string; role: 'preparateur' | 'conseiller' },
+  ) {
+    if (
+      !input ||
+      typeof input.email !== 'string' ||
+      !this.isEmail(input.email) ||
+      (input.role !== 'preparateur' && input.role !== 'conseiller')
+    ) {
+      throw new BadRequestException('Adresse e-mail ou rôle de collaborateur invalide.');
+    }
+
+    await this.findShop(shopId);
+    const invite = await this.authService.createInvitation({
+      email: input.email,
+      role: input.role,
+      shopId,
+      invitedBy: invitedBy.id,
+    });
+
+    return {
+      email: input.email.trim().toLowerCase(),
+      role: input.role,
+      expiresAt: invite.expiresAt,
+      invitationUrl: this.invitationUrl(invite.token),
+    };
+  }
+
+  async listMembers(shopId: string) {
+    await this.findShop(shopId);
+    const [users, invitations] = await Promise.all([
+      this.userModel
+        .find({ shopId })
+        .select('email name role active createdAt')
+        .sort({ createdAt: 1 })
+        .lean()
+        .exec(),
+      this.invitationModel
+        .find({ shopId, acceptedAt: null, expiresAt: { $gt: new Date() } })
+        .select('email role expiresAt createdAt')
+        .sort({ createdAt: -1 })
+        .lean()
+        .exec(),
+    ]);
+    return { users, pendingInvitations: invitations };
+  }
+
+  async findShop(shopId: string): Promise<ShopDocument> {
+    const shop = await this.shopModel.findById(shopId).exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+    return shop;
+  }
+
+  async findShopByMetaPageId(pageId: string): Promise<ShopDocument | null> {
+    return this.shopModel.findOne({ metaPageId: pageId, status: 'active' }).exec();
+  }
+
+  async getMetaAccessToken(pageId: string): Promise<string | null> {
+    const shop = await this.shopModel
+      .findOne({ metaPageId: pageId, status: 'active' })
+      .select('+encryptedMetaAccessToken')
+      .exec();
+    if (!shop?.encryptedMetaAccessToken) return null;
+    return this.cryptoService.decrypt(shop.encryptedMetaAccessToken);
+  }
+
+  async recordWebhook(shopId: string, status: string): Promise<void> {
+    await this.shopModel
+      .updateOne(
+        { _id: shopId },
+        { $set: { lastWebhookAt: new Date(), lastWebhookStatus: status } },
+      )
+      .exec();
+  }
+
+  async storeStripeSubscription(input: {
+    shopId: string;
+    customerId: string;
+    subscriptionId: string;
+    priceId: string | null;
+    status: StoredSubscriptionStatus;
+    periodEnd: Date | null;
+  }): Promise<void> {
+    const shop = await this.shopModel
+      .findByIdAndUpdate(
+        input.shopId,
+        {
+          $set: {
+            stripeCustomerId: input.customerId,
+            stripeSubscriptionId: input.subscriptionId,
+            stripePriceId: input.priceId,
+            subscriptionStatus: input.status,
+            subscriptionPeriodEnd: input.periodEnd,
+          },
+        },
+        { new: true, runValidators: true },
+      )
+      .exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+  }
+
+  async setStripeCustomer(shopId: string, customerId: string): Promise<void> {
+    await this.shopModel
+      .updateOne({ _id: shopId }, { $set: { stripeCustomerId: customerId } })
+      .exec();
+  }
+
+  private toSafeShop(shop: ShopDocument) {
+    return {
+      id: String(shop._id),
+      name: shop.name,
+      ownerEmail: shop.ownerEmail,
+      status: shop.status,
+      subscriptionStatus: shop.subscriptionStatus,
+      stripePriceId: shop.stripePriceId,
+      metaConnected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
+      metaPageName: shop.metaPageName,
+      createdAt: shop.createdAt,
+    };
+  }
+
+  private invitationUrl(token: string): string {
+    const frontendUrl = (
+      this.configService.get<string>('FRONTEND_URL') || 'http://localhost:5173'
+    ).replace(/\/+$/, '');
+    return `${frontendUrl}/accept-invitation?token=${encodeURIComponent(token)}`;
+  }
+
+  private isEmail(value: string): boolean {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+  }
+}

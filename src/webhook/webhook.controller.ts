@@ -1,0 +1,257 @@
+import {
+  Body,
+  Controller,
+  Headers,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Logger,
+  Post,
+  Query,
+  Req,
+  Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import axios from 'axios';
+import type { Request, Response } from 'express';
+import { AiService } from '../ai/ai.service';
+import { PlatformService } from '../identity/platform.service';
+import { ProductService } from '../products/products.service';
+
+interface MetaWebhookPayload {
+  object?: string;
+  entry?: Array<{
+    id?: string;
+    messaging?: Array<{
+      sender?: { id?: string };
+      message?: { text?: string; is_echo?: boolean };
+    }>;
+    changes?: Array<{
+      field?: string;
+      value?: {
+        item?: string;
+        verb?: string;
+        comment_id?: string;
+        post_id?: string;
+        message?: string;
+        from?: { id?: string; name?: string };
+      };
+    }>;
+  }>;
+}
+
+@Controller('webhook/meta')
+export class WebhookController {
+  private readonly logger = new Logger(WebhookController.name);
+
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly aiService: AiService,
+    private readonly productService: ProductService,
+    private readonly platformService: PlatformService,
+  ) {}
+
+  @Get()
+  verifyWebhook(
+    @Query('hub.mode') mode: string,
+    @Query('hub.verify_token') token: string,
+    @Query('hub.challenge') challenge: string,
+    @Res() res: Response,
+  ) {
+    const expectedToken = this.configService.get<string>('META_VERIFY_TOKEN');
+
+    if (mode === 'subscribe' && token === expectedToken) {
+      return res.status(HttpStatus.OK).send(challenge);
+    }
+
+    return res.status(HttpStatus.FORBIDDEN).send('Token de vérification invalide');
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.OK)
+  async handleWebhook(
+    @Req() request: RawBodyRequest<Request>,
+    @Headers('x-hub-signature-256') signature: string | undefined,
+    @Body() payload: MetaWebhookPayload,
+  ) {
+    this.verifySignature(request.rawBody, signature);
+
+    if (payload.object !== 'page' && payload.object !== 'instagram') {
+      return { status: 'ignored' };
+    }
+
+    const entries = payload.entry ?? [];
+
+    for (const entry of entries) {
+      const pageId = entry.id;
+      if (!pageId) continue;
+
+      const shop = await this.platformService.findShopByMetaPageId(pageId);
+      const accessToken = await this.platformService.getMetaAccessToken(pageId);
+      if (!shop || !accessToken) {
+        this.logger.warn(`Webhook reçu pour une page Meta non connectée (${pageId}).`);
+        continue;
+      }
+
+      const shopId = String(shop._id);
+      let processingFailed = false;
+      await this.platformService.recordWebhook(shopId, 'received');
+
+      // 1. Messages directs (Messenger / Instagram DM)
+      for (const event of entry.messaging ?? []) {
+        const senderId = event.sender?.id;
+        const text = event.message?.text;
+        const isEcho = event.message?.is_echo;
+
+        if (!senderId || !text || isEcho) continue;
+
+        try {
+          const reply = await this.aiService.generateCustomerReply({
+            shopId,
+            senderId,
+            userMessage: text,
+          });
+          await this.sendDirectMessage(senderId, reply, accessToken);
+        } catch (error) {
+          processingFailed = true;
+          this.logger.error(`Erreur traitement DM (${senderId})`, error);
+        }
+      }
+
+      // 2. Commentaires sous une publication
+      for (const change of entry.changes ?? []) {
+        const value = change.value;
+        if (
+          change.field !== 'comments' ||
+          value?.verb !== 'add' ||
+          !value?.comment_id ||
+          !value?.message
+        ) {
+          continue;
+        }
+
+        // Ignore les commentaires publiés par la page elle-même
+        if (value.from?.id === pageId) continue;
+
+        try {
+          const linkedProduct = value.post_id
+            ? await this.productService.findByLinkedPostId(shopId, value.post_id)
+            : null;
+
+          const reply = await this.aiService.generateCustomerReply({
+            shopId,
+            senderId: value.from?.id ?? value.comment_id,
+            userMessage: value.message,
+            contextProductHint: linkedProduct
+              ? `${linkedProduct.name} (Prix: ${linkedProduct.price}, Stock: ${linkedProduct.stockQuantity})`
+              : undefined,
+          });
+
+          await this.replyToComment(value.comment_id, reply, accessToken);
+        } catch (error) {
+          processingFailed = true;
+          this.logger.error(`Erreur traitement commentaire (${value.comment_id})`, error);
+        }
+      }
+
+      await this.platformService.recordWebhook(
+        shopId,
+        processingFailed ? 'processed_with_errors' : 'processed',
+      );
+    }
+
+    return { status: 'received' };
+  }
+
+  private verifySignature(
+    rawBody: Buffer | undefined,
+    signature: string | undefined,
+  ): void {
+    const appSecret = this.configService.get<string>('META_APP_SECRET');
+    if (!appSecret) {
+      throw new ServiceUnavailableException(
+        'META_APP_SECRET est requis pour vérifier les webhooks Meta.',
+      );
+    }
+
+    if (!rawBody || !signature) {
+      throw new UnauthorizedException('Signature Meta ou corps brut manquant.');
+    }
+
+    const match = /^sha256=([a-f\d]{64})$/i.exec(signature);
+    if (!match) {
+      throw new UnauthorizedException('Signature Meta invalide.');
+    }
+
+    const expected = createHmac('sha256', appSecret).update(rawBody).digest();
+    const received = Buffer.from(match[1], 'hex');
+    if (!timingSafeEqual(expected, received)) {
+      throw new UnauthorizedException('Signature Meta invalide.');
+    }
+  }
+
+  private async sendDirectMessage(
+    recipientId: string,
+    text: string,
+    accessToken: string,
+  ): Promise<void> {
+    await axios.post(
+      `${this.getGraphUrl()}/me/messages`,
+      {
+        recipient: { id: recipientId },
+        message: { text },
+      },
+      {
+        params: this.getMetaAuthParams(accessToken),
+      },
+    );
+  }
+
+  private async replyToComment(
+    commentId: string,
+    message: string,
+    accessToken: string,
+  ): Promise<void> {
+    await axios.post(
+      `${this.getGraphUrl()}/${commentId}/comments`,
+      { message },
+      {
+        params: this.getMetaAuthParams(accessToken),
+      },
+    );
+  }
+
+  private getMetaAuthParams(accessToken: string): {
+    access_token: string;
+    appsecret_proof: string;
+  } {
+    const appSecret = this.configService.get<string>('META_APP_SECRET')?.trim();
+    if (!appSecret) {
+      throw new ServiceUnavailableException(
+        'META_APP_SECRET est requis pour appeler l’API Graph Meta.',
+      );
+    }
+    return {
+      access_token: accessToken,
+      appsecret_proof: createHmac('sha256', appSecret)
+        .update(accessToken)
+        .digest('hex'),
+    };
+  }
+
+  private getGraphUrl(): string {
+    const version =
+      this.configService.get<string>('META_GRAPH_API_VERSION')?.trim() ||
+      'v21.0';
+    if (!/^v\d+\.\d+$/.test(version)) {
+      throw new ServiceUnavailableException(
+        'META_GRAPH_API_VERSION doit avoir le format vNN.N.',
+      );
+    }
+    return `https://graph.facebook.com/${version}`;
+  }
+}

@@ -1,0 +1,121 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import { CurrentUser, Roles } from './auth.decorators';
+import type { AuthenticatedUser } from './auth.decorators';
+import { JwtAuthGuard, RolesGuard } from './auth.guard';
+import { FacebookOAuthService } from './facebook-oauth.service';
+import type { FacebookPageOption } from './facebook-oauth.service';
+import { PlatformService } from './platform.service';
+import type { DeliveryZoneInput } from './platform.service';
+
+interface ShopSettingsBody {
+  name?: string;
+  deliveryZones?: DeliveryZoneInput[];
+  paymentInstructions?: string;
+}
+
+interface FacebookLoginBody {
+  userAccessToken: string;
+}
+
+interface FacebookPageConnectionBody extends FacebookLoginBody {
+  pageId: string;
+}
+
+interface CollaboratorInvitationBody {
+  email: string;
+  role: 'preparateur' | 'conseiller';
+}
+
+function requireShopId(user: AuthenticatedUser): string {
+  if (!user.shopId) {
+    throw new BadRequestException('Aucune boutique n’est associée à ce compte.');
+  }
+  return user.shopId;
+}
+
+@Controller('shop')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('shop_owner')
+export class ShopController {
+  constructor(
+    private readonly platformService: PlatformService,
+    private readonly facebookOAuthService: FacebookOAuthService,
+  ) {}
+
+  @Get('settings')
+  getSettings(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformService.getShopSettings(requireShopId(user));
+  }
+
+  @Patch('settings')
+  updateSettings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: ShopSettingsBody,
+  ) {
+    return this.platformService.updateShopSettings(requireShopId(user), body);
+  }
+
+  @Post('meta/facebook/pages')
+  async listFacebookPages(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: FacebookLoginBody,
+  ): Promise<FacebookPageOption[]> {
+    requireShopId(user);
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.userAccessToken !== 'string'
+    ) {
+      throw new BadRequestException('Reconnectez-vous avec Facebook.');
+    }
+    return this.facebookOAuthService.listPages(body.userAccessToken);
+  }
+
+  @Post('meta/facebook/connect')
+  connectFacebookPage(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: FacebookPageConnectionBody,
+  ) {
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.userAccessToken !== 'string' ||
+      typeof body.pageId !== 'string'
+    ) {
+      throw new BadRequestException('Sélectionnez une Page Facebook.');
+    }
+    return this.facebookOAuthService.connectPage(
+      requireShopId(user),
+      body.userAccessToken,
+      body.pageId,
+    );
+  }
+
+  @Get('collaborators')
+  listCollaborators(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformService.listMembers(requireShopId(user));
+  }
+
+  @Post('collaborators/invitations')
+  inviteCollaborator(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: CollaboratorInvitationBody,
+  ) {
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Adresse e-mail et rôle requis.');
+    }
+    return this.platformService.inviteCollaborator(
+      requireShopId(user),
+      user,
+      body,
+    );
+  }
+}
