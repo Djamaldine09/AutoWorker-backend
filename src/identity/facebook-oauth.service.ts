@@ -88,6 +88,29 @@ export class FacebookOAuthService {
       );
     }
 
+    if (page.instagram_business_account?.id) {
+      try {
+        const instagramId = page.instagram_business_account.id;
+        const { data: instagramSubscription } = await axios.post<{ success?: boolean }>(
+          `${graphUrl}/${encodeURIComponent(instagramId)}/subscribed_apps`,
+          undefined,
+          {
+            params: {
+              access_token: page.access_token,
+              subscribed_fields: 'comments',
+              appsecret_proof: this.createAppSecretProof(page.access_token, appSecret),
+            },
+          },
+        );
+        if (instagramSubscription.success !== true) {
+          throw new Error('Instagram n’a pas confirmé l’abonnement aux commentaires.');
+        }
+      } catch {
+        // La connexion Facebook reste possible ; le statut Instagram doit être vérifié
+        // dans Meta si les webhooks Instagram ne sont pas reçus.
+      }
+    }
+
     return this.platformService.connectMeta(shopId, {
       pageId: page.id,
       pageName: page.name,
