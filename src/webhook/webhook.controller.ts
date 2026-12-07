@@ -166,7 +166,7 @@ export class WebhookController {
 
           const reply = await this.aiService.generateCustomerReply({
             shopId,
-            senderId: value.from?.id ?? value.comment_id,
+            senderId: value.from?.id ?? commentId,
             userMessage: value.message,
             contextProductHint: linkedProduct
               ? `${linkedProduct.name} (Prix: ${linkedProduct.price}, Stock: ${linkedProduct.stockQuantity})`
