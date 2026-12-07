@@ -427,9 +427,9 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     };
     const existing = await this.publicationModel.findOne(publicationFilter).exec();
 
-    // Re-evaluate previously ignored posts on the next sync, but never overwrite a
-    // publication already imported or awaiting manual review.
-    if (existing && existing.status !== 'ignored') return false;
+    // Every source publication is analysed only once. This prevents the
+    // one-minute background poller from repeatedly calling Gemini for ignored posts.
+    if (existing) return false;
 
     const extractedFields = {
       ...input,
