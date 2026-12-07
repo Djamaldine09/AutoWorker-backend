@@ -186,15 +186,8 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     permalink: string | null;
     publishedAt: Date | null;
   }): Promise<boolean> {
-    const exists = await this.publicationModel.exists({
-      shopId: input.shopId,
-      platform: input.platform,
-      sourcePostId: input.sourcePostId,
-    });
-    if (exists) return false;
-
     const extraction = await this.extractProduct(input.caption);
-    await this.publicationModel.updateOne(
+    const result = await this.publicationModel.updateOne(
       {
         shopId: input.shopId,
         platform: input.platform,
@@ -213,7 +206,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       },
       { upsert: true },
     );
-    return true;
+    return result.upsertedCount === 1;
   }
 
   private async extractProduct(caption: string): Promise<ProductExtraction> {
