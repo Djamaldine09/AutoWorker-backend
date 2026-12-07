@@ -101,22 +101,41 @@ export class AiService {
     senderId: string;
     userMessage: string;
     contextProductHint?: string;
+    channel?: 'direct_message' | 'comment';
   }): Promise<string> {
-    const { shopId, senderId, userMessage, contextProductHint } = params;
-
-    // Respecte le transfert humain et la fermeture : aucune réponse IA ne doit partir.
-    const conversationStatus = await this.conversationService.getStatus(shopId, senderId);
-    if (conversationStatus !== 'ai_handling') {
-      await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
-      return '';
-    }
-
-    // 1. Récupère l'historique récent depuis MongoDB
-    const history = await this.conversationService.getRecentHistoryAsGeminiContents(
+    const {
       shopId,
       senderId,
-      12,
-    );
+      userMessage,
+      contextProductHint,
+      channel = 'direct_message',
+    } = params;
+    const isDirectMessage = channel === 'direct_message';
+
+    // Les commentaires sont traités indépendamment : aucun historique DM ni statut
+    // de conversation privée ne doit influencer leur réponse.
+    const conversationStatus = isDirectMessage
+      ? await this.conversationService.getStatus(shopId, senderId)
+      : 'ai_handling';
+
+    // Récupère l'historique avant d'ajouter le nouveau message pour ne pas le dupliquer.
+    const history = isDirectMessage
+      ? await this.conversationService.getRecentHistoryAsGeminiContents(
+          shopId,
+          senderId,
+          12,
+        )
+      : [];
+
+    // Chaque DM entrant est sauvegardé immédiatement, même si Gemini échoue ensuite.
+    if (isDirectMessage) {
+      await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
+    }
+
+    // Respecte le transfert humain et la fermeture, tout en conservant le DM reçu.
+    if (isDirectMessage && conversationStatus !== 'ai_handling') {
+      return '';
+    }
     const shopSettings = await this.platformService.getShopSettings(shopId);
     const deliveryInstructions = shopSettings.deliveryZones
       .map((zone) => `${zone.name}: ${zone.fee}`)
@@ -294,9 +313,10 @@ export class AiService {
       finalReply = 'Comment puis-je vous aider aujourd’hui ?';
     }
 
-    // 2. Sauvegarde le message client et la réponse de l'IA dans MongoDB
-    await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
-    await this.conversationService.appendMessage(shopId, senderId, 'assistant', finalReply);
+    // Seules les conversations de messages privés sont persistées ici.
+    if (isDirectMessage) {
+      await this.conversationService.appendMessage(shopId, senderId, 'assistant', finalReply);
+    }
 
     return finalReply;
   }
