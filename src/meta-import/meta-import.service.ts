@@ -71,7 +71,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     // Poll connected accounts periodically; Facebook feed webhooks remain event-driven.
     this.poller = setInterval(() => {
       void this.syncAllConnectedShops();
-    }, 60 * 1000);
+    }, 5 * 60 * 1000);
     this.poller.unref?.();
   }
 
