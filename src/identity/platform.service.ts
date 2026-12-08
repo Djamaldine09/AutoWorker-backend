@@ -24,6 +24,11 @@ import type { AuthenticatedUser } from './auth.decorators';
 export interface DeliveryZoneInput {
   name: string;
   fee: number;
+  countryCode?: string | null;
+  country?: string | null;
+  region?: string | null;
+  city?: string | null;
+  postalCode?: string | null;
 }
 
 @Injectable()
@@ -259,7 +264,12 @@ export class PlatformService {
             !zone.name.trim() ||
             typeof zone.fee !== 'number' ||
             !Number.isFinite(zone.fee) ||
-            zone.fee < 0,
+            zone.fee < 0 ||
+            (zone.countryCode !== undefined && zone.countryCode !== null && typeof zone.countryCode !== 'string') ||
+            (zone.country !== undefined && zone.country !== null && typeof zone.country !== 'string') ||
+            (zone.region !== undefined && zone.region !== null && typeof zone.region !== 'string') ||
+            (zone.city !== undefined && zone.city !== null && typeof zone.city !== 'string') ||
+            (zone.postalCode !== undefined && zone.postalCode !== null && typeof zone.postalCode !== 'string'),
         )
       ) {
         throw new BadRequestException('Les zones et tarifs de livraison sont invalides.');
@@ -267,6 +277,11 @@ export class PlatformService {
       update.deliveryZones = input.deliveryZones.map((zone) => ({
         name: zone.name.trim(),
         fee: zone.fee,
+        countryCode: zone.countryCode?.trim().toLowerCase() || null,
+        country: zone.country?.trim() || null,
+        region: zone.region?.trim() || null,
+        city: zone.city?.trim() || null,
+        postalCode: zone.postalCode?.trim() || null,
       }));
     }
 
