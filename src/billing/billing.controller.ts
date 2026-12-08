@@ -49,6 +49,24 @@ export class BillingController {
     return this.billingService.createCheckout(user.shopId, body.priceId);
   }
 
+  @Post('papi/checkout')
+  createPapiCheckout(@CurrentUser() user: AuthenticatedUser) {
+    if (!user.shopId) {
+      throw new BadRequestException('Aucune boutique n’est associée à ce compte.');
+    }
+    return this.billingService.createPapiCheckout(user.shopId);
+  }
+
+  @Public()
+  @Roles()
+  @Post('papi/webhook')
+  handlePapiWebhook(
+    @Req() request: RawBodyRequest<Request>,
+    @Headers('x-papi-signature') signature?: string,
+  ) {
+    return this.billingService.handlePapiWebhook(request, signature);
+  }
+
   @Post('portal')
   createPortal(@CurrentUser() user: AuthenticatedUser) {
     if (!user.shopId) {
