@@ -127,6 +127,9 @@ export class Shop {
   })
   subscriptionStatus: StoredSubscriptionStatus;
 
+  @Prop({ type: String })
+  metaFacebookUserId?: string;
+
   @Prop({ unique: true, sparse: true, index: true })
   metaPageId?: string;
 
@@ -162,6 +165,7 @@ export class Shop {
 }
 
 export const ShopSchema = SchemaFactory.createForClass(Shop);
+ShopSchema.index({ metaFacebookUserId: 1 }, { unique: true, partialFilterExpression: { metaFacebookUserId: { $type: 'string' } } });
 
 @Schema({ timestamps: true })
 export class Invitation {
