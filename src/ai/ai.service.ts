@@ -32,6 +32,19 @@ export class AiService {
     },
   };
 
+  private readonly quoteOrderTool: FunctionDeclaration = {
+    name: 'quote_order',
+    description: 'Calcule le devis réel avec les produits, le stock et les frais de livraison pour cette adresse. Obligatoire avant de demander la confirmation.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        deliveryAddress: { type: Type.STRING },
+        items: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { productId: { type: Type.STRING }, quantity: { type: Type.INTEGER } }, required: ['productId', 'quantity'] } },
+      },
+      required: ['deliveryAddress', 'items'],
+    },
+  };
+
   private readonly createOrderTool: FunctionDeclaration = {
     name: 'create_order',
     description:
@@ -39,6 +52,8 @@ export class AiService {
     parameters: {
       type: Type.OBJECT,
       properties: {
+        expectedTotal: { type: Type.NUMBER, description: 'Total livraison comprise du devis confirmé par le client' },
+        expectedCurrency: { type: Type.STRING, enum: ['EUR', 'MGA'] },
         customerName: {
           type: Type.STRING,
           description: 'Nom complet du client',
@@ -60,7 +75,7 @@ export class AiService {
           },
         },
       },
-      required: ['customerName', 'deliveryAddress', 'items'],
+      required: ['customerName', 'deliveryAddress', 'items', 'expectedTotal', 'expectedCurrency'],
     },
   };
 
@@ -126,7 +141,7 @@ export class AiService {
       'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
       'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
-      'Annonce les frais de livraison dans leur devise configurée, sans conversion. Ne somme jamais des devises différentes. Le total enregistré de la commande correspond aux articles seuls ; présente la livraison séparément.',
+      'Annonce les frais de livraison dans leur devise configurée, sans conversion. Ne somme jamais des devises différentes. Appelle quote_order avant toute demande de confirmation. Présente le sous-total, les frais de livraison et le total à payer retournés par cet outil. Si le devis échoue, ne propose pas de confirmation. Après confirmation, transmets exactement le total et la devise confirmés à create_order.',
       'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
       'N’appelle JAMAIS create_order tant que le client n’a pas répondu explicitement qu’il confirme ce récapitulatif. Une simple question sur un produit ou une intention de commander ne vaut pas confirmation.',
       'Après confirmation explicite, appelle create_order une seule fois. La réservation du stock est effectuée de manière atomique par le serveur pendant la création de la commande.',
@@ -159,6 +174,7 @@ export class AiService {
           {
             functionDeclarations: [
               this.searchProductsTool,
+              this.quoteOrderTool,
               this.createOrderTool,
             ],
           },
@@ -195,6 +211,17 @@ export class AiService {
               },
             },
           });
+        } else if (call.name === 'quote_order') {
+          try {
+            const items = Array.isArray(args.items) ? args.items.map(it => {
+              const item = (it ?? {}) as Record<string, unknown>;
+              return { productId: String(item.productId ?? ''), quantity: Number(item.quantity) };
+            }) : [];
+            const quote = await this.orderService.quoteOrder({ shopId, deliveryAddress: String(args.deliveryAddress ?? ''), items });
+            toolResponseParts.push({ functionResponse: { name: call.name, response: { ...quote, success: true } } });
+          } catch (err) {
+            toolResponseParts.push({ functionResponse: { name: call.name, response: { success: false, error: (err as Error).message } } });
+          }
         } else if (call.name === 'create_order') {
           const previousAssistantMessage = [...history]
             .reverse()
@@ -235,12 +262,18 @@ export class AiService {
           });
 
           try {
+            if (typeof args.expectedTotal !== 'number' || !Number.isFinite(args.expectedTotal) ||
+                (args.expectedCurrency !== 'EUR' && args.expectedCurrency !== 'MGA')) {
+              throw new Error('Le devis complet doit être calculé et confirmé avant la commande.');
+            }
             const createdOrder = await this.orderService.createOrder({
               shopId,
               customerSenderId: senderId,
               customerName,
               deliveryAddress,
               items: parsedItems,
+              expectedTotal: args.expectedTotal,
+              expectedCurrency: args.expectedCurrency,
             });
             orderCreated = true;
 
@@ -250,6 +283,9 @@ export class AiService {
                 response: {
                   created: true,
                   orderId: String(createdOrder._id),
+                  subtotal: createdOrder.subtotal,
+                  deliveryFee: createdOrder.deliveryFee,
+                  deliveryZoneName: createdOrder.deliveryZoneName ?? null,
                   totalAmount: createdOrder.totalAmount,
                   currency: createdOrder.currency ?? 'EUR',
                   status: createdOrder.status,
