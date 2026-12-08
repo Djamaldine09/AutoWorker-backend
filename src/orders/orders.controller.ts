@@ -39,6 +39,13 @@ export class OrdersController {
     return this.orderService.findByShop(this.getShopId(user, requestedShopId));
   }
 
+  @Post('quote')
+  @Roles('shop_owner', 'preparateur')
+  quote(@Body() body: Pick<CreateOrderBody, 'deliveryAddress' | 'items'>, @CurrentUser() user: AuthenticatedUser) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('Devis invalide.');
+    return this.orderService.quoteOrder({ shopId: this.getShopId(user), deliveryAddress: body.deliveryAddress, items: body.items });
+  }
+
   @Post()
   @Roles('shop_owner', 'preparateur')
   create(
