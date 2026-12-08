@@ -81,7 +81,7 @@ export class OrderService {
                 },
               },
             ],
-            { new: true },
+            { new: true, updatePipeline: true },
           )
           .exec();
 
