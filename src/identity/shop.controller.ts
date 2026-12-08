@@ -56,6 +56,18 @@ export class ShopController {
     private readonly deliveryRecognitionService: DeliveryRecognitionService,
   ) {}
 
+  @Post('delivery/suggestions')
+  suggestDeliveryPlaces(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: { query?: string },
+  ) {
+    requireShopId(user);
+    if (!body || typeof body.query !== 'string' || body.query.trim().length < 3) {
+      throw new BadRequestException('Saisissez au moins 3 caractères pour rechercher un lieu.');
+    }
+    return this.deliveryRecognitionService.suggestPlaces(body.query);
+  }
+
   @Post('delivery/recognize')
   recognizeDeliveryAddress(
     @CurrentUser() user: AuthenticatedUser,
