@@ -190,6 +190,31 @@ export class AiService {
             },
           });
         } else if (call.name === 'create_order') {
+          const previousAssistantMessage = [...history]
+            .reverse()
+            .find((entry) => entry.role === 'model');
+          const previousAssistantText = previousAssistantMessage?.parts
+            ?.map((part) => part.text ?? '')
+            .join(' ') ?? '';
+          const clientConfirmed =
+            /^(oui|ok|okay|d'accord|daccord|je confirme|je valide|confirme|je confirme la commande|c'est bon|vas-y|allez-y)([.!?,\\s]|$)/i.test(userMessage.trim()) ||
+            /\\b(je confirme|je valide|je souhaite confirmer|commande confirmée)\\b/i.test(userMessage);
+          const assistantAskedForConfirmation =
+            /\\b(confirmez|confirmation|confirmer|valider|validez|je lance la commande|je peux enregistrer)\\b/i.test(previousAssistantText);
+
+          if (!clientConfirmed || !assistantAskedForConfirmation) {
+            toolResponseParts.push({
+              functionResponse: {
+                name: call.name,
+                response: {
+                  created: false,
+                  error: 'Confirmation explicite du récapitulatif requise avant toute création.',
+                },
+              },
+            });
+            continue;
+          }
+
           const customerName = String(args.customerName ?? 'Client');
           const deliveryAddress = String(args.deliveryAddress ?? '');
           const rawItems = Array.isArray(args.items) ? args.items : [];
