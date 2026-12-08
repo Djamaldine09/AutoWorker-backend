@@ -13,12 +13,17 @@ import { JwtAuthGuard, RolesGuard } from './auth.guard';
 import { FacebookOAuthService } from './facebook-oauth.service';
 import type { FacebookPageOption } from './facebook-oauth.service';
 import { PlatformService } from './platform.service';
+import { DeliveryRecognitionService } from './delivery-recognition.service';
 import type { DeliveryZoneInput } from './platform.service';
 
 interface ShopSettingsBody {
   name?: string;
   deliveryZones?: DeliveryZoneInput[];
   paymentInstructions?: string;
+}
+
+interface DeliveryRecognitionBody {
+  address: string;
 }
 
 interface FacebookLoginBody {
@@ -48,7 +53,19 @@ export class ShopController {
   constructor(
     private readonly platformService: PlatformService,
     private readonly facebookOAuthService: FacebookOAuthService,
+    private readonly deliveryRecognitionService: DeliveryRecognitionService,
   ) {}
+
+  @Post('delivery/recognize')
+  recognizeDeliveryAddress(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: DeliveryRecognitionBody,
+  ) {
+    if (!body || typeof body.address !== 'string' || !body.address.trim()) {
+      throw new BadRequestException('Saisissez une adresse de livraison.');
+    }
+    return this.deliveryRecognitionService.recognize(requireShopId(user), body.address);
+  }
 
   @Get('settings')
   getSettings(@CurrentUser() user: AuthenticatedUser) {
