@@ -16,6 +16,12 @@ export class MetaImportController {
     return this.metaImportService.syncShop(user.shopId);
   }
 
+  @Get('sync/status')
+  status(@CurrentUser() user: AuthenticatedUser) {
+    if (!user.shopId) throw new BadRequestException('Aucune boutique associée à ce compte.');
+    return this.metaImportService.getSyncStatus(user.shopId);
+  }
+
   @Get('imports')
   list(@CurrentUser() user: AuthenticatedUser) {
     if (!user.shopId) throw new BadRequestException('Aucune boutique associée à ce compte.');
