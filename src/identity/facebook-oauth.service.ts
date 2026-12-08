@@ -37,7 +37,7 @@ export class FacebookOAuthService {
   ) {}
 
   async listPages(userAccessToken: string): Promise<FacebookPageOption[]> {
-    const pages = await this.getPages(userAccessToken);
+    const { pages } = await this.getPages(userAccessToken);
     return pages.map(({ id, name, instagram_business_account }) => ({
       id,
       name,
@@ -56,7 +56,8 @@ export class FacebookOAuthService {
     }
 
     const { appSecret, graphUrl } = this.getConfiguration();
-    const pages = await this.getPages(userAccessToken);
+    const { pages, facebookUserId } = await this.getPages(userAccessToken);
+    await this.platformService.assertFacebookBinding(shopId, facebookUserId, pageId.trim());
     const page = pages.find((candidate) => candidate.id === pageId.trim());
     if (!page?.access_token) {
       throw new BadRequestException(
@@ -112,6 +113,7 @@ export class FacebookOAuthService {
     }
 
     return this.platformService.connectMeta(shopId, {
+      facebookUserId,
       pageId: page.id,
       pageName: page.name,
       accessToken: page.access_token,
@@ -155,6 +157,13 @@ export class FacebookOAuthService {
     }
 
     try {
+      const { data: identity } = await axios.get<{ id?: string }>(`${graphUrl}/me`, {
+        params: { fields: 'id', access_token: longLivedToken, appsecret_proof: this.createAppSecretProof(longLivedToken, appSecret) },
+        timeout: 15000,
+      });
+      if (typeof identity.id !== 'string' || !/^\d+$/.test(identity.id)) {
+        throw new Error('Facebook account identity unavailable.');
+      }
       const { data } = await axios.get<FacebookPagesResponse>(
         `${graphUrl}/me/accounts`,
         {
@@ -169,7 +178,7 @@ export class FacebookOAuthService {
         },
       );
 
-      return (data.data ?? [])
+      const pages = (data.data ?? [])
         .filter(
           (page): page is { id: string; name: string; access_token: string; instagram_business_account?: { id?: string; username?: string } } =>
             typeof page.id === 'string' &&
@@ -183,6 +192,7 @@ export class FacebookOAuthService {
           access_token: page.access_token,
           instagram_business_account: page.instagram_business_account,
         }));
+      return { pages, facebookUserId: identity.id };
     } catch {
       throw new BadGatewayException(
         'Impossible de récupérer vos Pages Facebook. Vérifiez que vous avez accordé les autorisations de gestion des Pages.',
