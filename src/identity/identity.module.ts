@@ -20,6 +20,7 @@ import {
   UserSchema,
 } from './identity.schema';
 import { PlatformService } from './platform.service';
+import { InstagramOAuthController } from './instagram-oauth.controller';
 import { ShopController } from './shop.controller';
 
 @Module({
@@ -47,7 +48,7 @@ import { ShopController } from './shop.controller';
       { name: Conversation.name, schema: ConversationSchema },
     ]),
   ],
-  controllers: [AuthController, AdminController, ShopController],
+  controllers: [AuthController, AdminController, ShopController, InstagramOAuthController],
   providers: [
     AuthService,
     PlatformService,
