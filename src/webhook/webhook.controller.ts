@@ -97,8 +97,9 @@ export class WebhookController {
       const pageId = entry.id;
       if (!pageId) continue;
 
-      const shop = await this.platformService.findShopByMetaPageId(pageId);
-      const accessToken = await this.platformService.getMetaAccessToken(pageId);
+      const eventPlatform = payload.object === 'instagram' ? 'instagram' : 'facebook';
+      const shop = await this.platformService.findShopByMetaPageId(pageId, eventPlatform);
+      const accessToken = await this.platformService.getMetaAccessToken(pageId, eventPlatform);
       if (!shop || !accessToken) {
         this.logger.warn(`Webhook reçu pour une page Meta non connectée (${pageId}).`);
         continue;
@@ -127,7 +128,7 @@ export class WebhookController {
         const text = event.message?.text;
         const isEcho = event.message?.is_echo;
 
-        if (!senderId || !text || isEcho) continue;
+        if (!senderId || senderId === pageId || !text || isEcho) continue;
 
         try {
           const reply = await this.aiService.generateCustomerReply({
