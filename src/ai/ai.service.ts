@@ -117,7 +117,7 @@ export class AiService {
     }
     const shopSettings = await this.platformService.getShopSettings(shopId);
     const deliveryInstructions = shopSettings.deliveryZones
-      .map((zone) => `${zone.name}: ${zone.fee}`)
+      .map((zone) => `${zone.name}: ${zone.fee} ${zone.currency === 'MGA' ? 'Ar (MGA)' : 'EUR'}`)
       .join(', ');
 
     const systemInstruction = [
@@ -126,6 +126,7 @@ export class AiService {
       'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
       'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
+      'Annonce les frais de livraison dans leur devise configurée, sans conversion. Ne somme jamais des devises différentes. Le total enregistré de la commande correspond aux articles seuls ; présente la livraison séparément.',
       'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
       'N’appelle JAMAIS create_order tant que le client n’a pas répondu explicitement qu’il confirme ce récapitulatif. Une simple question sur un produit ou une intention de commander ne vaut pas confirmation.',
       'Après confirmation explicite, appelle create_order une seule fois. La réservation du stock est effectuée de manière atomique par le serveur pendant la création de la commande.',
