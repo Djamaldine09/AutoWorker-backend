@@ -42,53 +42,100 @@ export class OrderService {
     }
 
     const resolvedItems: OrderItem[] = [];
+    const reservedItems: Array<{ productId: string; quantity: number }> = [];
     let totalAmount = 0;
 
-    for (const item of input.items) {
-      if (
-        !item ||
-        typeof item !== 'object' ||
-        typeof item.productId !== 'string' ||
-        !item.productId.trim() ||
-        !isValidObjectId(item.productId) ||
-        typeof item.quantity !== 'number' ||
-        !Number.isInteger(item.quantity) ||
-        item.quantity < 1
-      ) {
-        throw new BadRequestException('Chaque article doit avoir un produit et une quantité valide.');
+    try {
+      for (const item of input.items) {
+        if (
+          !item ||
+          typeof item !== 'object' ||
+          typeof item.productId !== 'string' ||
+          !item.productId.trim() ||
+          !isValidObjectId(item.productId) ||
+          typeof item.quantity !== 'number' ||
+          !Number.isInteger(item.quantity) ||
+          item.quantity < 1
+        ) {
+          throw new BadRequestException('Chaque article doit avoir un produit et une quantité valide.');
+        }
+
+        // Réservation atomique : deux commandes simultanées ne peuvent pas vendre le même stock.
+        const product = await this.productModel
+          .findOneAndUpdate(
+            {
+              _id: item.productId,
+              shopId: input.shopId,
+              isAvailable: true,
+              stockQuantity: { $gte: item.quantity },
+            },
+            [
+              {
+                $set: {
+                  stockQuantity: { $subtract: ['$stockQuantity', item.quantity] },
+                },
+              },
+              {
+                $set: {
+                  isAvailable: { $gt: ['$stockQuantity', 0] },
+                },
+              },
+            ],
+            { new: true },
+          )
+          .exec();
+
+        if (!product) {
+          const existing = await this.productModel
+            .findOne({ _id: item.productId, shopId: input.shopId })
+            .exec();
+          if (!existing) {
+            throw new NotFoundException(`Produit introuvable : ${item.productId}`);
+          }
+          throw new BadRequestException(
+            `Stock insuffisant pour ${existing.name}. Stock restant : ${existing.stockQuantity}.`,
+          );
+        }
+
+        reservedItems.push({
+          productId: String(product._id),
+          quantity: item.quantity,
+        });
+        totalAmount += product.price * item.quantity;
+        resolvedItems.push({
+          productId: String(product._id),
+          productName: product.name,
+          quantity: item.quantity,
+          unitPrice: product.price,
+        });
       }
 
-      const product = await this.productModel
-        .findOne({ _id: item.productId, shopId: input.shopId })
-        .exec();
-
-      if (!product) {
-        throw new NotFoundException(`Produit introuvable : ${item.productId}`);
-      }
-
-      const qty = item.quantity;
-      const lineTotal = product.price * qty;
-      totalAmount += lineTotal;
-
-      resolvedItems.push({
-        productId: String(product._id),
-        productName: product.name,
-        quantity: qty,
-        unitPrice: product.price,
+      const order = new this.orderModel({
+        shopId: input.shopId,
+        customerSenderId: input.customerSenderId.trim(),
+        customerName: input.customerName.trim(),
+        deliveryAddress: input.deliveryAddress.trim(),
+        items: resolvedItems,
+        totalAmount,
+        status: 'pending',
       });
+
+      return await order.save();
+    } catch (error) {
+      // Si la création échoue après une ou plusieurs réservations, restituer le stock.
+      for (const reserved of reservedItems.reverse()) {
+        await this.productModel
+          .findOneAndUpdate(
+            { _id: reserved.productId, shopId: input.shopId },
+            {
+              $inc: { stockQuantity: reserved.quantity },
+              $set: { isAvailable: true },
+            },
+          )
+          .exec();
+      }
+      throw error;
     }
-
-    const order = new this.orderModel({
-      shopId: input.shopId,
-      customerSenderId: input.customerSenderId,
-      customerName: input.customerName.trim(),
-      deliveryAddress: input.deliveryAddress.trim(),
-      items: resolvedItems,
-      totalAmount,
-      status: 'pending',
-    });
-
-    return order.save();
   }
 
   async findByShop(shopId: string): Promise<OrderDocument[]> {
