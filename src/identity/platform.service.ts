@@ -217,7 +217,8 @@ export class PlatformService {
   }
 
   async getShopSettings(shopId: string) {
-    const shop = await this.findShop(shopId);
+    const shop = await this.shopModel.findById(shopId).select('+encryptedMetaAccessToken').exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
     return {
       id: String(shop._id),
       name: shop.name,
