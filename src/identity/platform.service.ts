@@ -100,7 +100,7 @@ export class PlatformService {
     const shops = await this.shopModel
       .find()
       .select(
-        'name ownerEmail status subscriptionStatus stripePriceId metaPageId lastWebhookAt lastWebhookStatus createdAt',
+        'name ownerEmail status subscriptionStatus subscriptionPeriodEnd papiPeriodEnd papiLastPaymentReference stripePriceId metaPageId lastWebhookAt lastWebhookStatus createdAt',
       )
       .sort({ createdAt: -1 })
       .limit(200)
@@ -111,6 +111,25 @@ export class PlatformService {
       id: String(shop._id),
       metaConnected: Boolean(shop.metaPageId),
     }));
+  }
+
+  async listAdminUsers() {
+    const users = await this.userModel.find().select('name email role shopId active createdAt').sort({ createdAt: -1 }).limit(200).lean().exec();
+    return users.map(user => ({ ...user, id: String(user._id) }));
+  }
+
+  async setAdminUserActive(userId: string, active: boolean) {
+    const user = await this.userModel.findOneAndUpdate({ _id: userId, role: { $ne: 'super_admin' } }, { $set: { active } }, { new: true }).select('name email role shopId active createdAt').lean().exec();
+    if (!user) throw new NotFoundException('Utilisateur modifiable introuvable.');
+    return { ...user, id: String(user._id) };
+  }
+
+  async getAdminActivity() {
+    const [shops, users] = await Promise.all([
+      this.shopModel.aggregate<{ _id: string; total: number }>([{ $match: { createdAt: { $gte: new Date(Date.now() - 180 * 86400000) } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, total: { $sum: 1 } } }, { $sort: { _id: 1 } }]).exec(),
+      this.userModel.aggregate<{ _id: string; total: number }>([{ $match: { createdAt: { $gte: new Date(Date.now() - 180 * 86400000) } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, total: { $sum: 1 } } }, { $sort: { _id: 1 } }]).exec(),
+    ]);
+    return { shops, users };
   }
 
   async setShopStatus(shopId: string, status: ShopStatus) {
@@ -192,6 +211,7 @@ export class PlatformService {
           this.configService.get<string>('STRIPE_PRICE_IDS')?.split(',').some((id) => id.trim()) &&
           this.configService.get<string>('STRIPE_WEBHOOK_SECRET'),
       ),
+      papiConfigured: Boolean(this.configService.get<string>('PAPI_API_KEY') && this.configService.get<string>('PAPI_WEBHOOK_SECRET') && this.configService.get<string>('PAPI_NOTIFICATION_URL') && Number(this.configService.get<string>('PAPI_MONTHLY_AMOUNT')) >= 300),
       secretsManagedBy: 'environment',
     };
   }
