@@ -136,8 +136,23 @@ export class Shop {
   @Prop()
   metaPageName?: string;
 
-  @Prop({ type: String, default: null, index: true })
+  @Prop({ type: String, default: null })
   metaInstagramUserId: string | null;
+
+  @Prop({ type: String, select: false })
+  encryptedInstagramAccessToken?: string;
+
+  @Prop({ type: String, select: false })
+  instagramOAuthStateHash?: string;
+
+  @Prop({ type: Date, select: false })
+  instagramOAuthExpiresAt?: Date;
+
+  @Prop({ type: String, select: false })
+  instagramOAuthUserId?: string;
+
+  @Prop({ type: String, select: false })
+  encryptedInstagramOAuthCode?: string;
 
   @Prop({ type: String, default: null })
   metaInstagramUsername: string | null;
@@ -165,6 +180,8 @@ export class Shop {
 }
 
 export const ShopSchema = SchemaFactory.createForClass(Shop);
+ShopSchema.index({ metaInstagramUserId: 1 }, { name: 'unique_instagram_account', unique: true, partialFilterExpression: { metaInstagramUserId: { $type: 'string' } } });
+ShopSchema.index({ instagramOAuthStateHash: 1 }, { sparse: true });
 ShopSchema.index({ metaFacebookUserId: 1 }, { unique: true, partialFilterExpression: { metaFacebookUserId: { $type: 'string' } } });
 
 @Schema({ timestamps: true })
