@@ -37,6 +37,15 @@ export class Order {
   @Prop({ type: [OrderItem], required: true })
   items: OrderItem[];
 
+  @Prop({ min: 0 })
+  subtotal?: number;
+
+  @Prop({ min: 0 })
+  deliveryFee?: number;
+
+  @Prop({ type: String })
+  deliveryZoneName?: string;
+
   @Prop({ required: true, min: 0 })
   totalAmount: number;
 
