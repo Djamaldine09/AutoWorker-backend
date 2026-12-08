@@ -228,6 +228,7 @@ export class PlatformService {
       paymentInstructions: shop.paymentInstructions,
       meta: {
         connected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
+        accountBound: Boolean(shop.metaFacebookUserId),
         pageId: shop.metaPageId,
         pageName: shop.metaPageName,
         instagramUserId: shop.metaInstagramUserId ?? null,
@@ -316,12 +317,30 @@ export class PlatformService {
     return this.getShopSettings(String(shop._id));
   }
 
+  async assertFacebookBinding(shopId: string, facebookUserId: string, pageId?: string) {
+    const shop = await this.findShop(shopId);
+    if (shop.metaFacebookUserId && shop.metaFacebookUserId !== facebookUserId) {
+      throw new ConflictException('Cette boutique est déjà liée à un autre compte Facebook. Contactez l’assistance pour modifier cette liaison.');
+    }
+    if (pageId && shop.metaPageId && shop.metaPageId !== pageId) {
+      throw new ConflictException('Cette boutique est déjà liée à une autre Page Facebook.');
+    }
+    if (await this.shopModel.exists({ metaFacebookUserId: facebookUserId, _id: { $ne: shopId } })) {
+      throw new ConflictException('Ce compte Facebook est déjà associé à une autre boutique AutoWorker.');
+    }
+    if (pageId && await this.shopModel.exists({ metaPageId: pageId, _id: { $ne: shopId } })) {
+      throw new ConflictException('Cette Page Facebook est déjà associée à une autre boutique AutoWorker.');
+    }
+  }
+
   async connectMeta(
     shopId: string,
-    input: { pageId: string; pageName: string; accessToken: string; instagramUserId?: string | null; instagramUsername?: string | null },
+    input: { facebookUserId: string; pageId: string; pageName: string; accessToken: string; instagramUserId?: string | null; instagramUsername?: string | null },
   ) {
     if (
       !input ||
+      typeof input.facebookUserId !== 'string' ||
+      !input.facebookUserId.trim() ||
       typeof input.pageId !== 'string' ||
       !input.pageId.trim() ||
       typeof input.pageName !== 'string' ||
@@ -332,23 +351,32 @@ export class PlatformService {
       throw new BadRequestException('Les informations de connexion Meta sont invalides.');
     }
 
-    const shop = await this.shopModel.findById(shopId).exec();
-    if (!shop) throw new NotFoundException('Boutique introuvable.');
-
-    const existingPage = await this.shopModel
-      .findOne({ metaPageId: input.pageId.trim(), _id: { $ne: shop._id } })
-      .exec();
-    if (existingPage) {
-      throw new ConflictException('Cette page Meta est déjà liée à une autre boutique.');
+    const facebookUserId = input.facebookUserId.trim();
+    const pageId = input.pageId.trim();
+    await this.assertFacebookBinding(shopId, facebookUserId, pageId);
+    try {
+      const updated = await this.shopModel.findOneAndUpdate({
+        _id: shopId,
+        $and: [
+          { $or: [{ metaFacebookUserId: facebookUserId }, { metaFacebookUserId: null }] },
+          { $or: [{ metaPageId: pageId }, { metaPageId: null }] },
+        ],
+      }, { $set: {
+        metaFacebookUserId: facebookUserId,
+        metaPageId: pageId,
+        metaPageName: input.pageName.trim(),
+        metaInstagramUserId: input.instagramUserId?.trim() || null,
+        metaInstagramUsername: input.instagramUsername?.trim() || null,
+        encryptedMetaAccessToken: this.cryptoService.encrypt(input.accessToken),
+        metaConnectedAt: new Date(),
+      } }, { new: true, runValidators: true }).exec();
+      if (!updated) throw new ConflictException('Une autre liaison Facebook existe déjà pour cette boutique.');
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
+        throw new ConflictException('Ce compte ou cette Page Facebook est déjà associé à une autre boutique AutoWorker.');
+      }
+      throw error;
     }
-
-    shop.metaPageId = input.pageId.trim();
-    shop.metaPageName = input.pageName.trim();
-    shop.metaInstagramUserId = input.instagramUserId?.trim() || null;
-    shop.metaInstagramUsername = input.instagramUsername?.trim() || null;
-    shop.encryptedMetaAccessToken = this.cryptoService.encrypt(input.accessToken);
-    shop.metaConnectedAt = new Date();
-    await shop.save();
     return this.getShopSettings(shopId);
   }
 
