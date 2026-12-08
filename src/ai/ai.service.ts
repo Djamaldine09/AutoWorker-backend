@@ -197,10 +197,10 @@ export class AiService {
             ?.map((part) => part.text ?? '')
             .join(' ') ?? '';
           const clientConfirmed =
-            /^(oui|ok|okay|d'accord|daccord|je confirme|je valide|confirme|je confirme la commande|c'est bon|vas-y|allez-y)([.!?,\\s]|$)/i.test(userMessage.trim()) ||
-            /\\b(je confirme|je valide|je souhaite confirmer|commande confirmée)\\b/i.test(userMessage);
+            /^(oui|ok|okay|d'accord|daccord|je confirme|je valide|confirme|je confirme la commande|c'est bon|vas-y|allez-y)([.!?,\s]|$)/i.test(userMessage.trim()) ||
+            /\b(je confirme|je valide|je souhaite confirmer|commande confirmée)\b/i.test(userMessage);
           const assistantAskedForConfirmation =
-            /\\b(confirmez|confirmation|confirmer|valider|validez|je lance la commande|je peux enregistrer)\\b/i.test(previousAssistantText);
+            /\b(confirmez|confirmation|confirmer|valider|validez|je lance la commande|je peux enregistrer)\b/i.test(previousAssistantText);
 
           if (!clientConfirmed || !assistantAskedForConfirmation) {
             toolResponseParts.push({
