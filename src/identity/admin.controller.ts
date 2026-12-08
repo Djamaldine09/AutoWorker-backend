@@ -35,6 +35,24 @@ export class AdminController {
     return this.platformService.getGlobalConfigurationStatus();
   }
 
+  @Get('users')
+  listUsers() {
+    return this.platformService.listAdminUsers();
+  }
+
+  @Patch('users/:userId/active')
+  setUserActive(@Param('userId') userId: string, @Body('active') active: unknown) {
+    if (!isValidObjectId(userId) || typeof active !== 'boolean') {
+      throw new BadRequestException('Identifiant ou statut utilisateur invalide.');
+    }
+    return this.platformService.setAdminUserActive(userId, active);
+  }
+
+  @Get('activity')
+  activity() {
+    return this.platformService.getAdminActivity();
+  }
+
   @Get('shops')
   listShops() {
     return this.platformService.listShops();
