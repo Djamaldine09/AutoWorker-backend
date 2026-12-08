@@ -296,7 +296,7 @@ export class AiService {
       finalReply = `Je n'ai pas pu enregistrer votre commande : ${orderCreationError} Merci de vérifier les informations ou de choisir une autre quantité.`;
     } else if (orderCreationBlocked) {
       finalReply = 'Je n’ai pas encore créé la commande. Merci de confirmer explicitement le récapitulatif (produits, quantités, total et adresse) pour que je puisse l’enregistrer.';
-    } else if (/\\b(demande|commande)\\b.{0,50}\\b(enregistrée|enregistré|créée|créé|confirmée|confirmé)\\b/i.test(finalReply)) {
+    } else if (/\b(demande|commande)\b.{0,50}\b(enregistrée|enregistré|créée|créé|confirmée|confirmé)\b/i.test(finalReply)) {
       finalReply = 'Je n’ai pas encore créé de commande. Indiquez les produits et quantités souhaités ; je vérifierai le stock et vous présenterai un récapitulatif à confirmer.';
     }
 
