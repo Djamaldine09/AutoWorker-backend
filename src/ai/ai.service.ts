@@ -165,6 +165,9 @@ export class AiService {
     });
 
     let finalReply = response.text?.trim() || '';
+    let orderCreated = false;
+    let orderCreationError = '';
+    let orderCreationBlocked = false;
 
     if (response.functionCalls && response.functionCalls.length > 0) {
       const toolResponseParts: import('@google/genai').Part[] = [];
@@ -203,6 +206,7 @@ export class AiService {
             /\b(confirmez|confirmation|confirmer|valider|validez|je lance la commande|je peux enregistrer)\b/i.test(previousAssistantText);
 
           if (!clientConfirmed || !assistantAskedForConfirmation) {
+            orderCreationBlocked = true;
             toolResponseParts.push({
               functionResponse: {
                 name: call.name,
@@ -235,6 +239,7 @@ export class AiService {
               deliveryAddress,
               items: parsedItems,
             });
+            orderCreated = true;
 
             toolResponseParts.push({
               functionResponse: {
@@ -248,7 +253,8 @@ export class AiService {
               },
             });
           } catch (err) {
-            this.logger.error(`Erreur création commande : ${(err as Error).message}`);
+            orderCreationError = (err as Error).message || 'Erreur inconnue lors de la création.';
+            this.logger.error(`Erreur création commande : ${orderCreationError}`);
             toolResponseParts.push({
               functionResponse: {
                 name: call.name,
@@ -280,9 +286,18 @@ export class AiService {
         },
       });
 
-      finalReply =
-        followUpResponse.text?.trim() ||
-        'Votre demande a bien été enregistrée. Nous revenons vers vous rapidement.';
+      finalReply = followUpResponse.text?.trim() || '';
+    }
+
+    // Ne jamais annoncer qu'une commande est enregistrée si la sauvegarde MongoDB n'a pas réussi.
+    if (orderCreated) {
+      finalReply = finalReply || 'Votre commande est confirmée et enregistrée. Merci pour votre confiance !';
+    } else if (orderCreationError) {
+      finalReply = `Je n'ai pas pu enregistrer votre commande : ${orderCreationError} Merci de vérifier les informations ou de choisir une autre quantité.`;
+    } else if (orderCreationBlocked) {
+      finalReply = 'Je n’ai pas encore créé la commande. Merci de confirmer explicitement le récapitulatif (produits, quantités, total et adresse) pour que je puisse l’enregistrer.';
+    } else if (/\\b(demande|commande)\\b.{0,50}\\b(enregistrée|enregistré|créée|créé|confirmée|confirmé)\\b/i.test(finalReply)) {
+      finalReply = 'Je n’ai pas encore créé de commande. Indiquez les produits et quantités souhaités ; je vérifierai le stock et vous présenterai un récapitulatif à confirmer.';
     }
 
     if (!finalReply) {
