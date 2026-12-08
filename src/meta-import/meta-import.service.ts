@@ -53,6 +53,37 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
   private poller: NodeJS.Timeout | null = null;
   private syncing = false;
 
+  private readonly syncStates = new Map<string, { state: 'syncing' | 'synced' | 'error'; lastSuccessAt: string | null }>();
+  private readonly activeSyncs = new Map<string, Promise<unknown>>();
+
+  async getSyncStatus(shopId: string) {
+    const connection = await this.platformService.getMetaConnectionForShop(shopId);
+    if (!connection) return { state: 'disconnected', lastSuccessAt: null };
+    return this.syncStates.get(shopId) ?? { state: 'waiting', lastSuccessAt: null };
+  }
+
+  private async trackedSync<T>(shopId: string, work: () => Promise<T>): Promise<T> {
+    const active = this.activeSyncs.get(shopId);
+    if (active) {
+      await active.catch(() => undefined);
+      return this.trackedSync(shopId, work);
+    }
+    const lastSuccessAt = this.syncStates.get(shopId)?.lastSuccessAt ?? null;
+    this.syncStates.set(shopId, { state: 'syncing', lastSuccessAt });
+    const task = Promise.resolve().then(work);
+    this.activeSyncs.set(shopId, task);
+    try {
+      const result = await task;
+      this.syncStates.set(shopId, { state: 'synced', lastSuccessAt: new Date().toISOString() });
+      return result;
+    } catch (error) {
+      this.syncStates.set(shopId, { state: 'error', lastSuccessAt });
+      throw error;
+    } finally {
+      this.activeSyncs.delete(shopId);
+    }
+  }
+
   constructor(
     private readonly configService: ConfigService,
     private readonly commentsService: CommentsService,
@@ -81,6 +112,10 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
   }
 
   async syncShop(shopId: string) {
+    return this.trackedSync(shopId, () => this.syncShopInternal(shopId));
+  }
+
+  private async syncShopInternal(shopId: string) {
     const connection = await this.platformService.getMetaConnectionForShop(shopId);
     if (!connection) {
       return { connected: false, facebookImported: 0, instagramImported: 0, instagramLinked: false };
@@ -157,6 +192,10 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
    * Historical import remains available through syncFacebookPage/syncInstagramAccount.
    */
   async syncRecentFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
+    return this.trackedSync(shopId, () => this.importRecentFacebookPage(shopId, pageId, accessToken));
+  }
+
+  private async importRecentFacebookPage(shopId: string, pageId: string, accessToken: string): Promise<number> {
     const { data } = await axios.get<FacebookPostsResponse>(
       `${this.getGraphUrl()}/${encodeURIComponent(pageId)}/published_posts`,
       {
@@ -387,24 +426,21 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
         try {
           // Keep background requests small: comments are handled by their webhooks
           // and the manual full sync remains available for initial/history recovery.
-          await this.syncRecentFacebookPage(
-            connection.shopId,
-            connection.pageId,
-            connection.accessToken,
-          );
-          if (connection.instagramUserId) {
-            await this.syncRecentInstagramAccount(
-              connection.shopId,
-              connection.instagramUserId,
-              connection.accessToken,
-            );
-          }
+          if (this.activeSyncs.has(connection.shopId)) continue;
+          await this.trackedSync(connection.shopId, async () => {
+            await this.importRecentFacebookPage(connection.shopId, connection.pageId, connection.accessToken);
+            if (connection.instagramUserId) {
+              await this.syncRecentInstagramAccount(connection.shopId, connection.instagramUserId, connection.accessToken);
+            }
+          });
         } catch (error) {
           this.logger.warn(
             `Synchronisation automatique Meta échouée pour la boutique ${connection.shopId}: ${this.errorMessage(error)}`,
           );
         }
       }
+    } catch {
+      this.logger.warn('Synchronisation automatique Meta indisponible.');
     } finally {
       this.syncing = false;
     }
