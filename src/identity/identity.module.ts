@@ -10,6 +10,7 @@ import { JwtAuthGuard, RolesGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { CryptoService } from './crypto.service';
 import { FacebookOAuthService } from './facebook-oauth.service';
+import { DeliveryRecognitionService } from './delivery-recognition.service';
 import {
   Invitation,
   InvitationSchema,
@@ -52,6 +53,7 @@ import { ShopController } from './shop.controller';
     PlatformService,
     CryptoService,
     FacebookOAuthService,
+    DeliveryRecognitionService,
     JwtAuthGuard,
     RolesGuard,
   ],
