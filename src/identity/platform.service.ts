@@ -443,11 +443,11 @@ export class PlatformService {
     return shop;
   }
 
-  async findShopByMetaPageId(pageId: string): Promise<ShopDocument | null> {
+  async findShopByMetaPageId(pageId: string, platform?: 'facebook' | 'instagram'): Promise<ShopDocument | null> {
     return this.shopModel
       .findOne({
         status: 'active',
-        $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }],
+        ...(platform === 'facebook' ? { metaPageId: pageId } : platform === 'instagram' ? { metaInstagramUserId: pageId } : { $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }] }),
       })
       .exec();
   }
