@@ -104,6 +104,22 @@ export class Shop {
   @Prop({ default: null, type: Date })
   subscriptionPeriodEnd: Date | null;
 
+  @Prop({ type: Date, default: null })
+  papiPeriodEnd: Date | null;
+
+  @Prop({ type: String, default: null, index: true })
+  papiPendingReference: string | null;
+
+  @Prop({ type: Number, default: null })
+  papiPendingAmount: number | null;
+
+  @Prop({ type: String, default: null })
+  papiPendingToken: string | null;
+
+  @Prop({ type: String, default: null })
+  papiLastPaymentReference: string | null;
+
+
   @Prop({
     type: String,
     enum: [...SUBSCRIPTION_STATUSES],
