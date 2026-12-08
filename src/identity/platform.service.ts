@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
@@ -217,7 +218,7 @@ export class PlatformService {
   }
 
   async getShopSettings(shopId: string) {
-    const shop = await this.shopModel.findById(shopId).select('+encryptedMetaAccessToken').exec();
+    const shop = await this.shopModel.findById(shopId).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
     if (!shop) throw new NotFoundException('Boutique introuvable.');
     return {
       id: String(shop._id),
@@ -234,7 +235,8 @@ export class PlatformService {
         pageName: shop.metaPageName,
         instagramUserId: shop.metaInstagramUserId ?? null,
         instagramUsername: shop.metaInstagramUsername ?? null,
-        instagramConnected: Boolean(shop.metaInstagramUserId),
+        instagramConnected: Boolean(shop.metaInstagramUserId && (shop.encryptedInstagramAccessToken || shop.encryptedMetaAccessToken)),
+        instagramIndependent: Boolean(shop.encryptedInstagramAccessToken),
         connectedAt: shop.metaConnectedAt,
       },
     };
@@ -354,10 +356,15 @@ export class PlatformService {
 
     const facebookUserId = input.facebookUserId.trim();
     const pageId = input.pageId.trim();
+    const existing = await this.shopModel.findById(shopId).select('+encryptedInstagramAccessToken').exec();
+    if (!existing) throw new NotFoundException('Boutique introuvable.');
+    const instagramId = existing.metaInstagramUserId || input.instagramUserId?.trim() || null;
+    if (instagramId && await this.shopModel.exists({ metaInstagramUserId: instagramId, _id: { $ne: shopId } })) throw new ConflictException('Ce compte Instagram est déjà associé à une autre boutique.');
     await this.assertFacebookBinding(shopId, facebookUserId, pageId);
     try {
       const updated = await this.shopModel.findOneAndUpdate({
         _id: shopId,
+        metaInstagramUserId: existing.metaInstagramUserId ?? null,
         $and: [
           { $or: [{ metaFacebookUserId: facebookUserId }, { metaFacebookUserId: null }] },
           { $or: [{ metaPageId: pageId }, { metaPageId: null }] },
@@ -366,8 +373,8 @@ export class PlatformService {
         metaFacebookUserId: facebookUserId,
         metaPageId: pageId,
         metaPageName: input.pageName.trim(),
-        metaInstagramUserId: input.instagramUserId?.trim() || null,
-        metaInstagramUsername: input.instagramUsername?.trim() || null,
+        metaInstagramUserId: instagramId,
+        metaInstagramUsername: existing.metaInstagramUserId ? (existing.metaInstagramUsername || (input.instagramUserId === instagramId ? input.instagramUsername : null)) : input.instagramUsername?.trim() || null,
         encryptedMetaAccessToken: this.cryptoService.encrypt(input.accessToken),
         metaConnectedAt: new Date(),
       } }, { new: true, runValidators: true }).exec();
@@ -445,55 +452,88 @@ export class PlatformService {
       .exec();
   }
 
-  async getMetaAccessToken(pageId: string): Promise<string | null> {
-    const shop = await this.shopModel
-      .findOne({
-        status: 'active',
-        $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }],
-      })
-      .select('+encryptedMetaAccessToken')
-      .exec();
-    if (!shop?.encryptedMetaAccessToken) return null;
-    return this.cryptoService.decrypt(shop.encryptedMetaAccessToken);
+  async startInstagramOAuth(shopId: string, userId: string): Promise<string> {
+    const state = randomBytes(32).toString('hex');
+    const result = await this.shopModel.updateOne({ _id: shopId, status: 'active' }, {
+      $set: { instagramOAuthStateHash: createHash('sha256').update(state).digest('hex'), instagramOAuthUserId: userId, instagramOAuthExpiresAt: new Date(Date.now() + 10 * 60_000) },
+      $unset: { encryptedInstagramOAuthCode: 1 },
+    }).exec();
+    if (!result.matchedCount) throw new BadRequestException('Boutique indisponible.');
+    return state;
   }
 
-  async getMetaConnectionForShop(shopId: string): Promise<{
-    shopId: string;
-    pageId: string;
-    accessToken: string;
-    instagramUserId: string | null;
-  } | null> {
-    const shop = await this.shopModel
-      .findOne({ _id: shopId, status: 'active', metaPageId: { $ne: null } })
-      .select('+encryptedMetaAccessToken')
-      .exec();
-    if (!shop?.metaPageId || !shop.encryptedMetaAccessToken) return null;
+  async storeInstagramOAuthCode(state: string, code: string): Promise<void> {
+    if (!/^[a-f0-9]{64}$/.test(state) || !code || code.length > 8192) throw new BadRequestException('Autorisation invalide.');
+    const result = await this.shopModel.updateOne({
+      status: 'active', instagramOAuthStateHash: createHash('sha256').update(state).digest('hex'),
+      instagramOAuthExpiresAt: { $gt: new Date() }, encryptedInstagramOAuthCode: { $exists: false },
+    }, { $set: { encryptedInstagramOAuthCode: this.cryptoService.encrypt(code) } }).exec();
+    if (!result.matchedCount) throw new BadRequestException('Autorisation expirée ou déjà utilisée.');
+  }
+
+  async consumeInstagramOAuthCode(shopId: string, userId: string, state: string): Promise<string> {
+    if (!/^[a-f0-9]{64}$/.test(state)) throw new BadRequestException('Autorisation invalide.');
+    const shop = await this.shopModel.findOneAndUpdate({
+      _id: shopId, status: 'active', instagramOAuthStateHash: createHash('sha256').update(state).digest('hex'),
+      instagramOAuthUserId: userId, instagramOAuthExpiresAt: { $gt: new Date() }, encryptedInstagramOAuthCode: { $exists: true },
+    }, { $unset: { instagramOAuthStateHash: 1, instagramOAuthUserId: 1, instagramOAuthExpiresAt: 1, encryptedInstagramOAuthCode: 1 } }, { new: false }).select('+encryptedInstagramOAuthCode').exec();
+    if (!shop?.encryptedInstagramOAuthCode) throw new BadRequestException('Autorisation expirée ou déjà utilisée.');
+    return this.cryptoService.decrypt(shop.encryptedInstagramOAuthCode);
+  }
+
+  async assertInstagramBinding(shopId: string, instagramId: string): Promise<void> {
+    const shop = await this.findShop(shopId);
+    if (shop.metaInstagramUserId && shop.metaInstagramUserId !== instagramId) throw new ConflictException('Cette boutique est déjà liée à un autre compte Instagram.');
+    if (await this.shopModel.exists({ metaInstagramUserId: instagramId, _id: { $ne: shopId } })) throw new ConflictException('Ce compte Instagram est déjà associé à une autre boutique.');
+  }
+
+  async connectInstagram(shopId: string, account: { id: string; username: string; accessToken: string }) {
+    await this.assertInstagramBinding(shopId, account.id);
+    try {
+      const updated = await this.shopModel.findOneAndUpdate({
+        _id: shopId, status: 'active', $or: [{ metaInstagramUserId: account.id }, { metaInstagramUserId: null }],
+      }, { $set: { metaInstagramUserId: account.id, metaInstagramUsername: account.username, encryptedInstagramAccessToken: this.cryptoService.encrypt(account.accessToken) } }, { new: true }).exec();
+      if (!updated) throw new ConflictException('La liaison Instagram a changé.');
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) throw new ConflictException('Ce compte Instagram est déjà associé à une autre boutique.');
+      throw error;
+    }
+    return this.getShopSettings(shopId);
+  }
+
+  async getMetaAccessToken(pageId: string, platform?: 'facebook' | 'instagram'): Promise<string | null> {
+    const shop = await this.shopModel.findOne({
+      status: 'active', ...(platform === 'facebook' ? { metaPageId: pageId } : platform === 'instagram' ? { metaInstagramUserId: pageId } : { $or: [{ metaPageId: pageId }, { metaInstagramUserId: pageId }] }),
+    }).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
+    const encrypted = shop && ((platform === 'instagram' || (platform !== 'facebook' && shop.metaInstagramUserId === pageId)) ? shop.encryptedInstagramAccessToken || shop.encryptedMetaAccessToken : shop.encryptedMetaAccessToken);
+    return encrypted ? this.cryptoService.decrypt(encrypted) : null;
+  }
+
+  private toMetaConnection(shop: ShopDocument) {
+    const pageId = shop.metaPageId && shop.encryptedMetaAccessToken ? shop.metaPageId : null;
+    const instagramEncrypted = shop.encryptedInstagramAccessToken || (pageId ? shop.encryptedMetaAccessToken : undefined);
+    const instagramUserId = shop.metaInstagramUserId && instagramEncrypted ? shop.metaInstagramUserId : null;
+    if (!pageId && !instagramUserId) return null;
     return {
       shopId: String(shop._id),
-      pageId: shop.metaPageId,
-      accessToken: this.cryptoService.decrypt(shop.encryptedMetaAccessToken),
-      instagramUserId: shop.metaInstagramUserId ?? null,
+      pageId,
+      accessToken: pageId && shop.encryptedMetaAccessToken ? this.cryptoService.decrypt(shop.encryptedMetaAccessToken) : null,
+      instagramUserId,
+      instagramAccessToken: instagramUserId && instagramEncrypted ? this.cryptoService.decrypt(instagramEncrypted) : null,
     };
   }
 
-  async listMetaConnectionsForSync(): Promise<Array<{
-    shopId: string;
-    pageId: string;
-    accessToken: string;
-    instagramUserId: string | null;
-  }>> {
-    const shops = await this.shopModel
-      .find({ status: 'active', metaPageId: { $ne: null }, encryptedMetaAccessToken: { $ne: null } })
-      .select('+encryptedMetaAccessToken')
-      .exec();
-    return shops
-      .filter((shop) => Boolean(shop.metaPageId && shop.encryptedMetaAccessToken))
-      .map((shop) => ({
-        shopId: String(shop._id),
-        pageId: shop.metaPageId!,
-        accessToken: this.cryptoService.decrypt(shop.encryptedMetaAccessToken!),
-        instagramUserId: shop.metaInstagramUserId ?? null,
-      }));
+  async getMetaConnectionForShop(shopId: string) {
+    const shop = await this.shopModel.findOne({ _id: shopId, status: 'active' }).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
+    return shop ? this.toMetaConnection(shop) : null;
+  }
+
+  async listMetaConnectionsForSync() {
+    const shops = await this.shopModel.find({ status: 'active', $or: [{ encryptedMetaAccessToken: { $exists: true } }, { encryptedInstagramAccessToken: { $exists: true } }] }).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
+    return shops.flatMap(shop => {
+      const connection = this.toMetaConnection(shop);
+      return connection ? [connection] : [];
+    });
   }
 
   async recordWebhook(shopId: string, status: string): Promise<void> {
