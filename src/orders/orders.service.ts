@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId } from 'mongoose';
 import type { Model } from 'mongoose';
+import { PlatformService } from '../identity/platform.service';
+import { DeliveryRecognitionService } from '../identity/delivery-recognition.service';
 import { Product, ProductDocument } from '../products/product.schema';
 import { Order, OrderDocument } from './orders.schema';
 import type { OrderItem, OrderStatus } from './orders.schema';
@@ -21,6 +23,8 @@ export class OrderService {
     private readonly orderModel: Model<OrderDocument>,
     @InjectModel(Product.name)
     private readonly productModel: Model<ProductDocument>,
+    private readonly platformService: PlatformService,
+    private readonly deliveryRecognition: DeliveryRecognitionService,
   ) {}
 
   async createOrder(input: CreateOrderInput): Promise<OrderDocument> {
@@ -41,6 +45,11 @@ export class OrderService {
       throw new BadRequestException('Les informations client et les articles sont requis.');
     }
 
+    const settings = await this.platformService.getShopSettings(input.shopId);
+    const delivery = settings.deliveryZones.length ? await this.deliveryRecognition.recognize(input.shopId, input.deliveryAddress) : null;
+    const zone = delivery && 'deliveryZone' in delivery ? delivery.deliveryZone : null;
+    if (settings.deliveryZones.length && !zone) throw new BadRequestException('Adresse hors zone de livraison ou non reconnue. Vérifiez l’adresse.');
+    const deliveryFee = zone?.fee ?? 0;
     const resolvedItems: OrderItem[] = [];
     const reservedItems: Array<{ productId: string; quantity: number }> = [];
     let totalAmount = 0;
@@ -116,12 +125,20 @@ export class OrderService {
         });
       }
 
+      if (deliveryFee > 0 && zone && (zone.currency ?? 'EUR') !== currency) {
+        throw new BadRequestException('La devise des frais de livraison doit correspondre à celle des produits.');
+      }
+      const subtotal = Math.round(totalAmount * 100) / 100;
+      totalAmount = Math.round((subtotal + deliveryFee) * 100) / 100;
       const order = new this.orderModel({
         shopId: input.shopId,
         customerSenderId: input.customerSenderId.trim(),
         customerName: input.customerName.trim(),
         deliveryAddress: input.deliveryAddress.trim(),
         items: resolvedItems,
+        subtotal,
+        deliveryFee,
+        deliveryZoneName: zone?.name,
         totalAmount,
         currency: currency ?? 'EUR',
         status: 'pending',
