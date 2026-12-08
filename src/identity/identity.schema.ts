@@ -62,6 +62,21 @@ export class DeliveryZone {
 
   @Prop({ required: true, min: 0 })
   fee: number;
+
+  @Prop({ type: String, default: null, lowercase: true, trim: true })
+  countryCode?: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  country?: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  region?: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  city?: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  postalCode?: string | null;
 }
 
 export const DeliveryZoneSchema = SchemaFactory.createForClass(DeliveryZone);
