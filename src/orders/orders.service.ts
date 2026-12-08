@@ -44,6 +44,7 @@ export class OrderService {
     const resolvedItems: OrderItem[] = [];
     const reservedItems: Array<{ productId: string; quantity: number }> = [];
     let totalAmount = 0;
+    let currency: 'EUR' | 'MGA' | undefined;
 
     try {
       for (const item of input.items) {
@@ -81,7 +82,7 @@ export class OrderService {
                 },
               },
             ],
-            { new: true, updatePipeline: true },
+            { returnDocument: 'after', updatePipeline: true },
           )
           .exec();
 
@@ -101,6 +102,11 @@ export class OrderService {
           productId: String(product._id),
           quantity: item.quantity,
         });
+        const productCurrency = product.currency ?? 'EUR';
+        if (currency && currency !== productCurrency) {
+          throw new BadRequestException('Les articles d’une commande doivent avoir la même devise. Créez une commande par devise.');
+        }
+        currency = productCurrency;
         totalAmount += product.price * item.quantity;
         resolvedItems.push({
           productId: String(product._id),
@@ -117,6 +123,7 @@ export class OrderService {
         deliveryAddress: input.deliveryAddress.trim(),
         items: resolvedItems,
         totalAmount,
+        currency: currency ?? 'EUR',
         status: 'pending',
       });
 
@@ -151,7 +158,7 @@ export class OrderService {
       .findOneAndUpdate(
         { _id: orderId, shopId },
         { $set: { status } },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       )
       .exec();
 
