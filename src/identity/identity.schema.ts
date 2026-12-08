@@ -63,6 +63,9 @@ export class DeliveryZone {
   @Prop({ required: true, min: 0 })
   fee: number;
 
+  @Prop({ type: String, enum: ['EUR', 'MGA'], default: 'EUR' })
+  currency?: 'EUR' | 'MGA';
+
   @Prop({ type: String, default: null, lowercase: true, trim: true })
   countryCode?: string | null;
 
