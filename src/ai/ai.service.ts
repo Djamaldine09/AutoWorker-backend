@@ -4,7 +4,6 @@ import {
   Content,
   FunctionDeclaration,
   GoogleGenAI,
-  Part,
   Type,
 } from '@google/genai';
 import { ConversationService } from '../conversations/conversations.service';
@@ -33,30 +32,10 @@ export class AiService {
     },
   };
 
-  private readonly reserveProductStockTool: FunctionDeclaration = {
-    name: 'reserve_product_stock',
-    description:
-      'Décrémente le stock d’un produit dans MongoDB lorsque le client confirme explicitement sa commande.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        productId: {
-          type: Type.STRING,
-          description: 'Identifiant MongoDB (_id) du produit',
-        },
-        quantity: {
-          type: Type.INTEGER,
-          description: 'Quantité commandée (entier positif >= 1)',
-        },
-      },
-      required: ['productId', 'quantity'],
-    },
-  };
-
   private readonly createOrderTool: FunctionDeclaration = {
     name: 'create_order',
     description:
-      'Enregistre une commande dans MongoDB après réservation du stock, dès que le nom et l’adresse de livraison du client sont connus.',
+      'Enregistre une commande uniquement après que le client a explicitement confirmé le récapitulatif final (par exemple « oui, je confirme »). Ne jamais appeler cet outil avant cette confirmation.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -145,8 +124,10 @@ export class AiService {
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
       'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
-      'Avant de créer une commande, assure-toi d’avoir le nom du client, son adresse de livraison, le produit et la quantité.',
-      'Quand la commande est confirmée : appelle d’abord reserve_product_stock pour chaque article, puis appelle create_order.',
+      'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
+      'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
+      'N’appelle JAMAIS create_order tant que le client n’a pas répondu explicitement qu’il confirme ce récapitulatif. Une simple question sur un produit ou une intention de commander ne vaut pas confirmation.',
+      'Après confirmation explicite, appelle create_order une seule fois. La réservation du stock est effectuée de manière atomique par le serveur pendant la création de la commande.',
       shopSettings.paymentInstructions
         ? `Instructions de paiement de la boutique : ${shopSettings.paymentInstructions}`
         : '',
@@ -176,7 +157,6 @@ export class AiService {
           {
             functionDeclarations: [
               this.searchProductsTool,
-              this.reserveProductStockTool,
               this.createOrderTool,
             ],
           },
@@ -187,7 +167,7 @@ export class AiService {
     let finalReply = response.text?.trim() || '';
 
     if (response.functionCalls && response.functionCalls.length > 0) {
-      const toolResponseParts: Part[] = [];
+      const toolResponseParts: import('@google/genai').Part[] = [];
 
       for (const call of response.functionCalls) {
         const args = (call.args ?? {}) as Record<string, unknown>;
@@ -209,35 +189,6 @@ export class AiService {
               },
             },
           });
-        } else if (call.name === 'reserve_product_stock') {
-          const productId = String(args.productId ?? '');
-          const quantity = Number(args.quantity ?? 1);
-
-          try {
-            const result = await this.productService.decrementStock(
-              shopId,
-              productId,
-              quantity,
-            );
-            toolResponseParts.push({
-              functionResponse: {
-                name: call.name,
-                response: {
-                  reserved: result.success,
-                  remainingStock: result.remainingStock,
-                  productName: result.product?.name ?? null,
-                },
-              },
-            });
-          } catch (err) {
-            this.logger.warn(`Échec réservation stock (${productId}) : ${(err as Error).message}`);
-            toolResponseParts.push({
-              functionResponse: {
-                name: call.name,
-                response: { reserved: false, error: 'Stock indisponible ou produit introuvable.' },
-              },
-            });
-          }
         } else if (call.name === 'create_order') {
           const customerName = String(args.customerName ?? 'Client');
           const deliveryAddress = String(args.deliveryAddress ?? '');
