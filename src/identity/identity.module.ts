@@ -59,6 +59,7 @@ import { ShopController } from './shop.controller';
     RolesGuard,
   ],
   exports: [
+    DeliveryRecognitionService,
     JwtModule,
     AuthService,
     PlatformService,
