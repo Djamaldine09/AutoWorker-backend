@@ -14,7 +14,11 @@ export interface CreateOrderInput {
   customerName: string;
   deliveryAddress: string;
   items: Array<{ productId: string; quantity: number }>;
+  expectedTotal?: number;
+  expectedCurrency?: 'EUR' | 'MGA';
 }
+
+export type QuoteOrderInput = Pick<CreateOrderInput, 'shopId' | 'deliveryAddress' | 'items'>;
 
 @Injectable()
 export class OrderService {
@@ -26,6 +30,47 @@ export class OrderService {
     private readonly platformService: PlatformService,
     private readonly deliveryRecognition: DeliveryRecognitionService,
   ) {}
+
+  private async resolveDelivery(shopId: string, address: string) {
+    const settings = await this.platformService.getShopSettings(shopId);
+    if (!settings.deliveryZones.length) return null;
+    const delivery = await this.deliveryRecognition.recognize(shopId, address);
+    const zone = 'deliveryZone' in delivery ? delivery.deliveryZone : null;
+    if (!zone) throw new BadRequestException('Adresse hors zone de livraison ou non reconnue. Vérifiez l’adresse.');
+    return zone;
+  }
+
+  async quoteOrder(input: QuoteOrderInput) {
+    if (!input || typeof input.deliveryAddress !== 'string' || !input.deliveryAddress.trim() || !Array.isArray(input.items) || !input.items.length) {
+      throw new BadRequestException('Adresse et articles requis pour calculer le total.');
+    }
+    const quantities = new Map<string, number>();
+    for (const item of input.items) {
+      if (!item || typeof item.productId !== 'string' || !isValidObjectId(item.productId) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+        throw new BadRequestException('Produit ou quantité invalide.');
+      }
+      quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+    }
+    let currency: 'EUR' | 'MGA' | undefined;
+    let subtotal = 0;
+    const items: OrderItem[] = [];
+    for (const [productId, quantity] of quantities) {
+      const product = await this.productModel.findOne({ _id: productId, shopId: input.shopId }).exec();
+      if (!product || !product.isAvailable || product.stockQuantity < quantity) {
+        throw new BadRequestException('Produit indisponible ou stock insuffisant.');
+      }
+      const productCurrency = product.currency ?? 'EUR';
+      if (currency && productCurrency !== currency) throw new BadRequestException('Les articles doivent avoir la même devise.');
+      currency = productCurrency;
+      subtotal += product.price * quantity;
+      items.push({ productId, productName: product.name, quantity, unitPrice: product.price });
+    }
+    const zone = await this.resolveDelivery(input.shopId, input.deliveryAddress);
+    const deliveryFee = zone?.fee ?? 0;
+    if (deliveryFee > 0 && zone && zone.currency !== currency) throw new BadRequestException('La devise des frais de livraison doit correspondre à celle des produits.');
+    subtotal = Math.round(subtotal * 100) / 100;
+    return { items, subtotal, deliveryFee, deliveryZoneName: zone?.name ?? null, totalAmount: Math.round((subtotal + deliveryFee) * 100) / 100, currency: currency ?? 'EUR' };
+  }
 
   async createOrder(input: CreateOrderInput): Promise<OrderDocument> {
     if (
@@ -45,10 +90,7 @@ export class OrderService {
       throw new BadRequestException('Les informations client et les articles sont requis.');
     }
 
-    const settings = await this.platformService.getShopSettings(input.shopId);
-    const delivery = settings.deliveryZones.length ? await this.deliveryRecognition.recognize(input.shopId, input.deliveryAddress) : null;
-    const zone = delivery && 'deliveryZone' in delivery ? delivery.deliveryZone : null;
-    if (settings.deliveryZones.length && !zone) throw new BadRequestException('Adresse hors zone de livraison ou non reconnue. Vérifiez l’adresse.');
+    const zone = await this.resolveDelivery(input.shopId, input.deliveryAddress);
     const deliveryFee = zone?.fee ?? 0;
     const resolvedItems: OrderItem[] = [];
     const reservedItems: Array<{ productId: string; quantity: number }> = [];
@@ -130,6 +172,10 @@ export class OrderService {
       }
       const subtotal = Math.round(totalAmount * 100) / 100;
       totalAmount = Math.round((subtotal + deliveryFee) * 100) / 100;
+      if ((input.expectedTotal !== undefined || input.expectedCurrency !== undefined) &&
+          (input.expectedTotal !== totalAmount || input.expectedCurrency !== currency)) {
+        throw new BadRequestException('Le montant ou la devise a changé. Recalculez le total et confirmez à nouveau.');
+      }
       const order = new this.orderModel({
         shopId: input.shopId,
         customerSenderId: input.customerSenderId.trim(),
