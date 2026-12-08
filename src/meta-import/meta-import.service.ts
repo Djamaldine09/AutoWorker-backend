@@ -479,13 +479,13 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     );
     if (result.upsertedCount !== 1) return false;
 
-    // Only auto-create a catalogue item when a name and an explicit EUR price are
+    // Only auto-create a catalogue item when a name and an explicit EUR or MGA price are
     // supported by strong evidence. Stock remains zero until the shop confirms it.
     if (
       extraction.isProduct &&
       extraction.name &&
       extraction.price !== null &&
-      extraction.currency === 'EUR' &&
+      (extraction.currency === 'EUR' || extraction.currency === 'MGA') &&
       extraction.confidence >= 0.85
     ) {
       try {
@@ -493,6 +493,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
           shopId: input.shopId,
           name: extraction.name,
           price: extraction.price,
+          currency: extraction.currency,
           stockQuantity: 0,
           linkedPostIds: [input.sourcePostId],
         });
@@ -520,15 +521,15 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
     if (!caption.trim()) return empty;
 
     // Deterministic fallback for clear sale posts. It recognizes common French sale
-    // wording and explicit EUR prices even when the AI response is incomplete.
-    const explicitEuroSale = this.extractExplicitEuroSale(caption);
-    if (!this.ai) return explicitEuroSale ?? empty;
+    // wording and explicit EUR or MGA prices even when the AI response is incomplete.
+    const explicitCurrencySale = this.extractExplicitCurrencySale(caption);
+    if (!this.ai) return explicitCurrencySale ?? empty;
 
     try {
       const response = await this.ai.models.generateContent({
         model: 'gemini-3.5-flash-lite',
         contents: [
-          'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), currency (EUR|MGA|OTHER|null), description (string|null), confidence (number entre 0 et 1). Détecte la devise uniquement si elle est explicitement écrite (€ ou EUR, Ar ou MGA) ; sinon currency=null. Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
+          'Analyse uniquement le texte de cette publication commerciale. Réponds en JSON strict avec les clés isProduct (boolean), name (string|null), price (number|null), currency (EUR|MGA|OTHER|null), description (string|null), confidence (number entre 0 et 1). Détecte la devise uniquement si elle est explicitement écrite (€ ou EUR, Ar ou MGA ou ariary) ; sinon currency=null. Ne déduis jamais un prix absent. Si le texte ne présente pas clairement un article ou service vendu, isProduct=false. Texte :',
           caption.slice(0, 5000),
         ].join('\n'),
         config: { temperature: 0.1, responseMimeType: 'application/json' },
@@ -550,32 +551,33 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
           : 0,
       };
 
-      if (explicitEuroSale) {
+      if (explicitCurrencySale) {
         return {
           ...aiExtraction,
           isProduct: true,
-          name: explicitEuroSale.name,
-          price: explicitEuroSale.price,
-          currency: 'EUR',
+          name: explicitCurrencySale.name,
+          price: explicitCurrencySale.price,
+          currency: explicitCurrencySale.currency,
           description: aiExtraction.description ?? caption.slice(0, 1000),
-          confidence: Math.max(aiExtraction.confidence, explicitEuroSale.confidence),
+          confidence: Math.max(aiExtraction.confidence, explicitCurrencySale.confidence),
         };
       }
       return aiExtraction;
     } catch (error) {
       this.logger.warn(`Extraction Gemini ignorée: ${this.errorMessage(error)}`);
-      return explicitEuroSale ?? empty;
+      return explicitCurrencySale ?? empty;
     }
   }
 
-  private extractExplicitEuroSale(caption: string): ProductExtraction | null {
+  private extractExplicitCurrencySale(caption: string): ProductExtraction | null {
     const salePattern = /(?:à\s*vendre|a\s*vendre|mise?\s+en\s+vente|en\s+vente|for\s+sale)/i;
     if (!salePattern.test(caption)) return null;
 
-    const priceMatch = caption.match(/(?:€\s*([0-9][0-9\s.,]*)|([0-9][0-9\s.,]*)\s*(?:€|EUR)(?![A-Z]))/i);
+    const priceMatch = caption.match(/(?:((?:EUR|MGA|Ar|ariary|€))\s*([0-9][0-9 \u00a0\u202f.,]*)|([0-9][0-9 \u00a0\u202f.,]*)\s*(EUR|MGA|ariary|Ar|€)(?![\p{L}]))/iu);
     if (!priceMatch) return null;
 
-    const rawPrice = (priceMatch[1] ?? priceMatch[2] ?? '').replace(/\s/g, '');
+    const currency = /^(?:€|EUR)$/i.test(priceMatch[1] ?? priceMatch[4] ?? '') ? 'EUR' : 'MGA';
+    const rawPrice = (priceMatch[2] ?? priceMatch[3] ?? '').replace(/\s/g, '');
     let normalizedPrice = rawPrice;
     if (rawPrice.includes(',') && rawPrice.includes('.')) {
       normalizedPrice = rawPrice.lastIndexOf(',') > rawPrice.lastIndexOf('.')
@@ -606,7 +608,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       isProduct: true,
       name: name.slice(0, 120),
       price,
-      currency: 'EUR',
+      currency,
       description: caption.slice(0, 1000),
       confidence: 0.92,
     };
