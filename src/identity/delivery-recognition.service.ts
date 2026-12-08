@@ -22,17 +22,55 @@ export class DeliveryRecognitionService {
     private readonly platformService: PlatformService,
   ) {}
 
-  async recognize(shopId: string, address: string) {
+  private getApiKey(): string {
     const apiKey = this.configService.get<string>('GEOAPIFY_API_KEY');
     if (!apiKey) {
       throw new ServiceUnavailableException('Le service de reconnaissance géographique n’est pas configuré.');
     }
+    return apiKey;
+  }
 
+  async suggestPlaces(query: string) {
+    const url = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
+    url.searchParams.set('text', query.trim());
+    url.searchParams.set('format', 'geojson');
+    url.searchParams.set('limit', '6');
+    url.searchParams.set('lang', 'fr');
+    url.searchParams.set('apiKey', this.getApiKey());
+
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    } catch {
+      throw new BadGatewayException('Impossible de contacter le service de suggestions géographiques.');
+    }
+    if (!response.ok) {
+      throw new BadGatewayException('Le service de suggestions géographiques a refusé la requête.');
+    }
+
+    const payload = (await response.json()) as { features?: GeoapifyFeature[] };
+    return (payload.features ?? []).flatMap((feature) => {
+      const place = feature.properties;
+      if (!place?.country || !place.formatted) return [];
+      return [{
+        address: place.formatted,
+        country: place.country,
+        countryCode: place.country_code?.toUpperCase() ?? null,
+        region: place.state ?? null,
+        city: place.city ?? null,
+        postalCode: place.postcode ?? null,
+        latitude: place.lat ?? null,
+        longitude: place.lon ?? null,
+      }];
+    });
+  }
+
+  async recognize(shopId: string, address: string) {
     const url = new URL('https://api.geoapify.com/v1/geocode/search');
     url.searchParams.set('text', address.trim());
     url.searchParams.set('format', 'geojson');
     url.searchParams.set('limit', '1');
-    url.searchParams.set('apiKey', apiKey);
+    url.searchParams.set('apiKey', this.getApiKey());
 
     let response: Response;
     try {
