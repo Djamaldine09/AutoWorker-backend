@@ -40,6 +40,9 @@ export class Order {
   @Prop({ required: true, min: 0 })
   totalAmount: number;
 
+  @Prop({ type: String, enum: ['EUR', 'MGA'], default: 'EUR', required: true })
+  currency: 'EUR' | 'MGA';
+
   @Prop({ type: String, enum: [...ORDER_STATUSES], default: 'pending' })
   status: OrderStatus;
 }
