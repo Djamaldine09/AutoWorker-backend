@@ -14,6 +14,9 @@ export class Product {
   @Prop({ required: true, min: 0 })
   price: number;
 
+  @Prop({ type: String, enum: ['EUR', 'MGA'], default: 'EUR', required: true })
+  currency: 'EUR' | 'MGA';
+
   @Prop({ required: true, default: 0, min: 0 })
   stockQuantity: number;
 
