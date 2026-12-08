@@ -123,6 +123,7 @@ export class AiService {
     const systemInstruction = [
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
       'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client.',
+      'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
       'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
       'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
@@ -186,6 +187,7 @@ export class AiService {
                   id: String(p._id),
                   name: p.name,
                   price: p.price,
+                  currency: p.currency ?? 'EUR',
                   stockQuantity: p.stockQuantity,
                   isAvailable: p.isAvailable,
                 })),
@@ -248,6 +250,7 @@ export class AiService {
                   created: true,
                   orderId: String(createdOrder._id),
                   totalAmount: createdOrder.totalAmount,
+                  currency: createdOrder.currency ?? 'EUR',
                   status: createdOrder.status,
                 },
               },
