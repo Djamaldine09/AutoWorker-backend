@@ -130,32 +130,24 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
       instagramCommentsImported: 0,
     };
 
-    result.facebookImported = await this.syncFacebookPage(
-      shopId,
-      connection.pageId,
-      connection.accessToken,
-    );
-    result.facebookCommentsImported = await this.syncFacebookComments(shopId, connection.pageId, connection.accessToken);
-
-    if (connection.instagramUserId) {
-      result.instagramImported = await this.syncInstagramAccount(
-        shopId,
-        connection.instagramUserId,
-        connection.accessToken,
-      );
-      result.instagramCommentsImported = await this.syncInstagramComments(shopId, connection.instagramUserId, connection.accessToken);
+    if (connection.pageId && connection.accessToken) {
+      result.facebookImported = await this.syncFacebookPage(shopId, connection.pageId, connection.accessToken);
+      result.facebookCommentsImported = await this.syncFacebookComments(shopId, connection.pageId, connection.accessToken);
     }
-
-    // Fallback when Meta does not deliver a comment webhook: process comments
-    // imported by the polling sync, including records left pending previously.
-    await this.processPendingComments(shopId, connection.accessToken);
+    if (connection.instagramUserId && connection.instagramAccessToken) {
+      result.instagramImported = await this.syncInstagramAccount(shopId, connection.instagramUserId, connection.instagramAccessToken);
+      result.instagramCommentsImported = await this.syncInstagramComments(shopId, connection.instagramUserId, connection.instagramAccessToken);
+    }
+    await this.processPendingComments(shopId, connection.accessToken, connection.instagramAccessToken);
 
     return result;
   }
 
-  private async processPendingComments(shopId: string, accessToken: string): Promise<void> {
+  private async processPendingComments(shopId: string, facebookToken: string | null, instagramToken: string | null): Promise<void> {
     const pending = await this.commentsService.findPendingByShop(shopId, 100);
     for (const comment of pending) {
+      const accessToken = comment.platform === 'instagram' ? instagramToken : facebookToken;
+      if (!accessToken) continue;
       try {
         const linkedProduct = comment.postId
           ? await this.productService.findByLinkedPostId(shopId, comment.postId)
@@ -351,7 +343,7 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
             { params: { fields: 'id,message,from,created_time', limit: 100, after: commentAfter, ...this.authParams(accessToken) }, timeout: 20000 },
           );
           for (const comment of comments.data ?? []) {
-            if (!comment.id || !comment.message?.trim()) continue;
+            if (!comment.id || !comment.message?.trim() || comment.from?.id === pageId) continue;
             await this.commentsService.upsertIncoming({
               shopId, platform: 'facebook', commentId: comment.id, postId: post.id,
               commenterId: comment.from?.id ?? null, commenterName: comment.from?.name ?? 'Client',
@@ -383,15 +375,15 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
         if (!media.id) continue;
         let commentAfter: string | undefined;
         for (let commentPage = 0; commentPage < 5; commentPage += 1) {
-          const { data: comments } = await axios.get<{ data?: Array<{ id?: string; text?: string; username?: string; timestamp?: string }>; paging?: { cursors?: { after?: string } } }>(
+          const { data: comments } = await axios.get<{ data?: Array<{ id?: string; text?: string; username?: string; timestamp?: string; from?: { id?: string; username?: string } }>; paging?: { cursors?: { after?: string } } }>(
             `${this.getGraphUrl()}/${encodeURIComponent(media.id)}/comments`,
-            { params: { fields: 'id,text,username,timestamp', limit: 100, after: commentAfter, ...this.authParams(accessToken) }, timeout: 20000 },
+            { params: { fields: 'id,text,username,timestamp,from', limit: 100, after: commentAfter, ...this.authParams(accessToken) }, timeout: 20000 },
           );
           for (const comment of comments.data ?? []) {
-            if (!comment.id || !comment.text?.trim()) continue;
+            if (!comment.id || !comment.text?.trim() || comment.from?.id === instagramUserId) continue;
             await this.commentsService.upsertIncoming({
               shopId, platform: 'instagram', commentId: comment.id, postId: media.id,
-              commenterName: comment.username ?? 'Client', message: comment.text,
+              commenterId: comment.from?.id ?? null, commenterName: comment.from?.username ?? comment.username ?? 'Client', message: comment.text,
             });
             imported += 1;
           }
@@ -428,9 +420,11 @@ export class MetaImportService implements OnModuleInit, OnModuleDestroy {
           // and the manual full sync remains available for initial/history recovery.
           if (this.activeSyncs.has(connection.shopId)) continue;
           await this.trackedSync(connection.shopId, async () => {
-            await this.importRecentFacebookPage(connection.shopId, connection.pageId, connection.accessToken);
-            if (connection.instagramUserId) {
-              await this.syncRecentInstagramAccount(connection.shopId, connection.instagramUserId, connection.accessToken);
+            if (connection.pageId && connection.accessToken) {
+              await this.importRecentFacebookPage(connection.shopId, connection.pageId, connection.accessToken);
+            }
+            if (connection.instagramUserId && connection.instagramAccessToken) {
+              await this.syncRecentInstagramAccount(connection.shopId, connection.instagramUserId, connection.instagramAccessToken);
             }
           });
         } catch (error) {
