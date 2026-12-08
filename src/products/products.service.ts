@@ -8,6 +8,7 @@ export interface CreateProductInput {
   shopId: string;
   name: string;
   price: number;
+  currency?: 'EUR' | 'MGA';
   stockQuantity?: number;
   linkedPostIds?: string[];
 }
@@ -15,6 +16,7 @@ export interface CreateProductInput {
 export interface UpdateProductInput {
   name?: string;
   price?: number;
+  currency?: 'EUR' | 'MGA';
   stockQuantity?: number;
   linkedPostIds?: string[];
 }
@@ -43,6 +45,7 @@ export class ProductService {
       typeof input.price !== 'number' ||
       !Number.isFinite(input.price) ||
       input.price < 0 ||
+      (input.currency !== undefined && input.currency !== 'EUR' && input.currency !== 'MGA') ||
       (input.stockQuantity !== undefined &&
         typeof input.stockQuantity !== 'number') ||
       !Number.isInteger(stockQuantity) ||
@@ -58,6 +61,7 @@ export class ProductService {
       shopId: input.shopId.trim(),
       name,
       price: input.price,
+      currency: input.currency ?? 'EUR',
       stockQuantity,
       isAvailable: stockQuantity > 0,
       linkedPostIds: input.linkedPostIds ?? [],
@@ -95,6 +99,12 @@ export class ProductService {
         throw new BadRequestException('Le prix doit être un nombre positif ou nul.');
       }
       updates.price = input.price;
+    }
+
+    if (input.currency !== undefined) {
+      if (input.currency !== 'EUR' && input.currency !== 'MGA') throw new BadRequestException('Devise non prise en charge.');
+      if (input.price === undefined) throw new BadRequestException('Indiquez le prix dans la nouvelle devise.');
+      updates.currency = input.currency;
     }
 
     if (input.stockQuantity !== undefined) {
