@@ -93,7 +93,7 @@ export class DeliveryRecognitionService {
       (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 
     const zones = settings.deliveryZones as Array<{
-      name: string; fee: number; countryCode?: string; country?: string;
+      name: string; fee: number; currency?: 'EUR' | 'MGA'; countryCode?: string; country?: string;
       region?: string; city?: string; postalCode?: string;
     }>;
     const matches = zones.filter((zone) => {
@@ -127,7 +127,7 @@ export class DeliveryRecognitionService {
         longitude: place.lon ?? null,
       },
       deliveryAvailable: Boolean(matched),
-      deliveryZone: matched ? { name: matched.name, fee: matched.fee } : null,
+      deliveryZone: matched ? { name: matched.name, fee: matched.fee, currency: matched.currency ?? 'EUR' } : null,
       message: matched
         ? 'Adresse reconnue : une zone de livraison correspond.'
         : 'Adresse reconnue, mais aucune zone de livraison configurée ne correspond.',
