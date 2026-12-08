@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Controller, Get, Post, Body, Query, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Controller, Get, Post, Body, Query, Res, Logger, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 import axios from 'axios';
@@ -10,6 +10,7 @@ import { PlatformService } from './platform.service';
 
 @Controller('shop/instagram')
 export class InstagramOAuthController {
+  private readonly logger = new Logger(InstagramOAuthController.name);
   constructor(private readonly config: ConfigService, private readonly platform: PlatformService) {}
 
   private settings() {
@@ -41,15 +42,25 @@ export class InstagramOAuthController {
   async callback(@Query('state') state: string, @Query('code') code: string, @Query('error') error: string, @Res() res: Response) {
     const cfg = this.settings();
     const target = new URL(cfg.frontend);
+    target.searchParams.delete('instagram_state');
     target.searchParams.set('instagram_oauth', 'error');
-    try {
-      if (!error && typeof state === 'string' && typeof code === 'string') {
+    if (error) {
+      target.searchParams.set('instagram_reason', 'provider_denied');
+      this.logger.warn('Instagram OAuth callback: provider declined authorization');
+    } else if (typeof state !== 'string' || !/^[a-f0-9]{64}$/.test(state) || typeof code !== 'string' || !code) {
+      target.searchParams.set('instagram_reason', 'missing_parameters');
+      this.logger.warn('Instagram OAuth callback: missing or invalid state/code');
+    } else {
+      try {
         await this.platform.storeInstagramOAuthCode(state, code);
         target.searchParams.set('instagram_oauth', 'success');
         target.searchParams.set('instagram_state', state);
+        target.searchParams.delete('instagram_reason');
+      } catch (err) {
+        const reason = err instanceof BadRequestException ? 'expired_state' : 'server_error';
+        target.searchParams.set('instagram_reason', reason);
+        this.logger.warn('Instagram OAuth callback: ' + reason);
       }
-    } catch {
-      // Do not reflect authorization codes or provider errors into the browser.
     }
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
