@@ -25,6 +25,7 @@ import type { AuthenticatedUser } from './auth.decorators';
 export interface DeliveryZoneInput {
   name: string;
   fee: number;
+  currency?: 'EUR' | 'MGA';
   countryCode?: string | null;
   country?: string | null;
   region?: string | null;
@@ -289,6 +290,7 @@ export class PlatformService {
             typeof zone.fee !== 'number' ||
             !Number.isFinite(zone.fee) ||
             zone.fee < 0 ||
+            (zone.currency !== undefined && zone.currency !== 'EUR' && zone.currency !== 'MGA') ||
             (zone.countryCode !== undefined && zone.countryCode !== null && typeof zone.countryCode !== 'string') ||
             (zone.country !== undefined && zone.country !== null && typeof zone.country !== 'string') ||
             (zone.region !== undefined && zone.region !== null && typeof zone.region !== 'string') ||
@@ -301,6 +303,7 @@ export class PlatformService {
       update.deliveryZones = input.deliveryZones.map((zone) => ({
         name: zone.name.trim(),
         fee: zone.fee,
+        currency: zone.currency ?? 'EUR',
         countryCode: zone.countryCode?.trim().toLowerCase() || null,
         country: zone.country?.trim() || null,
         region: zone.region?.trim() || null,
