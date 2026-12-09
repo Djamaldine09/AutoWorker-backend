@@ -86,7 +86,7 @@ export class DeliveryRecognitionService {
     // Older autocomplete entries may contain an incidental postcode. Keep explicit
     // postal restrictions for zones named differently (e.g. Zone C / 401).
     const cityWide = (zone: (typeof zones)[number]) => Boolean(zone.city && same(zone.name, zone.city));
-    const requiresPostal = (zone: (typeof zones)[number]) => Boolean(zone.postalCode && !cityWide(zone));
+    const requiresPostal = (zone: (typeof zones)[number]) => Boolean(zone.postalCode && (zone.postalRestriction ?? !cityWide(zone)));
     const requested = normalize(address);
     const localMatches = zones.filter(zone => {
       if (requiresPostal(zone)) return false;
