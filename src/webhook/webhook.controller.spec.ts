@@ -11,6 +11,10 @@ import { AiService } from '../ai/ai.service';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
 import { WebhookController } from './webhook.controller';
+import { CommentsService } from '../comments/comments.service';
+import { MetaImportService } from '../meta-import/meta-import.service';
+import { MetaDirectMessageDedupService } from './meta-direct-message-dedup.service';
+import axios from 'axios';
 
 describe('WebhookController', () => {
   let controller: WebhookController;
@@ -24,16 +28,27 @@ describe('WebhookController', () => {
       key === 'META_APP_SECRET' ? appSecret : undefined,
     ),
   };
-  const aiService = { generateCustomerReply: jest.fn() };
+  const aiService = { generateCustomerReply: jest.fn(), handlePaymentImage: jest.fn() };
+  const receivedIds = new Set<string>();
+  const receipts = {
+    create: jest.fn(async (value: { _id: string }) => {
+      if (receivedIds.has(value._id)) throw { code: 11000 };
+      receivedIds.add(value._id);
+      return value;
+    }),
+    updateOne: jest.fn(() => ({ exec: async () => ({ modifiedCount: 1 }) })),
+  };
+  const dedup = new MetaDirectMessageDedupService(receipts as unknown as ConstructorParameters<typeof MetaDirectMessageDedupService>[0]);
   const productService = { findByLinkedPostId: jest.fn() };
   const platformService = {
-    findShopByMetaPageId: jest.fn().mockResolvedValue(null),
+    findShopByMetaPageId: jest.fn<Promise<{ _id: string } | null>, [string, string]>().mockResolvedValue(null),
     getMetaAccessToken: jest.fn(),
     recordWebhook: jest.fn(),
   };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    receivedIds.clear();
     configService.get.mockImplementation((key: string) =>
       key === 'META_APP_SECRET' ? appSecret : undefined,
     );
@@ -46,6 +61,9 @@ describe('WebhookController', () => {
         { provide: AiService, useValue: aiService },
         { provide: ProductService, useValue: productService },
         { provide: PlatformService, useValue: platformService },
+        { provide: MetaImportService, useValue: {} },
+        { provide: CommentsService, useValue: {} },
+        { provide: MetaDirectMessageDedupService, useValue: dedup },
       ],
     }).compile();
 
@@ -64,7 +82,7 @@ describe('WebhookController', () => {
     await expect(
       controller.handleWebhook(createRequest(rawBody), sign(rawBody), payload),
     ).resolves.toEqual({ status: 'received' });
-    expect(platformService.findShopByMetaPageId).toHaveBeenCalledWith('test-page');
+    expect(platformService.findShopByMetaPageId).toHaveBeenCalledWith('test-page', 'facebook');
   });
 
   it('rejects a missing signature before processing the payload', async () => {
@@ -97,6 +115,33 @@ describe('WebhookController', () => {
       controller.handleWebhook(createRequest(rawBody), sign(rawBody), payload),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(platformService.findShopByMetaPageId).not.toHaveBeenCalled();
+  });
+
+  it('processes a repeated message ID once, even on concurrent webhook deliveries', async () => {
+    platformService.findShopByMetaPageId.mockResolvedValue({ _id: 'shop' });
+    platformService.getMetaAccessToken.mockResolvedValue('access-token');
+    aiService.generateCustomerReply.mockResolvedValue('Bonjour');
+    const send = jest.spyOn(axios, 'post').mockResolvedValue({ data: {} });
+    try {
+      const dm = { object: 'page', entry: [{ id: 'test-page', messaging: [
+        { sender: { id: 'customer' }, message: { mid: 'message-1', text: 'Bonjour' } },
+      ] }] };
+      const body = Buffer.from(JSON.stringify(dm));
+      await Promise.all([
+        controller.handleWebhook(createRequest(body), sign(body), dm),
+        controller.handleWebhook(createRequest(body), sign(body), dm),
+      ]);
+      expect(aiService.generateCustomerReply).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      // Identical content with another Meta ID is a separate customer message.
+      dm.entry[0].messaging[0].message.mid = 'message-2';
+      const second = Buffer.from(JSON.stringify(dm));
+      await controller.handleWebhook(createRequest(second), sign(second), dm);
+      expect(aiService.generateCustomerReply).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it('is defined', () => {
