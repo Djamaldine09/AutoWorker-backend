@@ -30,7 +30,7 @@ interface MetaWebhookPayload {
     id?: string;
     messaging?: Array<{
       sender?: { id?: string };
-      message?: { text?: string; is_echo?: boolean };
+      message?: { mid?: string; text?: string; is_echo?: boolean; attachments?: Array<{ type?: string; payload?: { url?: string } }> };
     }>;
     changes?: Array<{
       field?: string;
@@ -128,13 +128,18 @@ export class WebhookController {
         const text = event.message?.text;
         const isEcho = event.message?.is_echo;
 
-        if (!senderId || senderId === pageId || !text || isEcho) continue;
+        const image = event.message?.attachments?.find(attachment => attachment.type === 'image' && typeof attachment.payload?.url === 'string');
+        const imageUrl = image?.payload?.url;
+        if (!senderId || senderId === pageId || (!text && !imageUrl) || isEcho) continue;
 
         try {
-          const reply = await this.aiService.generateCustomerReply({
+          const reply = imageUrl ? await this.aiService.handlePaymentImage({
+            shopId, senderId, imageUrl, caption: text,
+            messageId: event.message?.mid ? `${eventPlatform}:${pageId}:${event.message.mid}` : undefined,
+          }) : await this.aiService.generateCustomerReply({
             shopId,
             senderId,
-            userMessage: text,
+            userMessage: text ?? '',
             channel: 'direct_message',
           });
           if (reply.trim()) {
