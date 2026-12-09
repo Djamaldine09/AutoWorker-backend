@@ -135,11 +135,16 @@ export class AiService {
       .map((zone) => `${zone.name}: ${zone.fee} ${zone.currency === 'MGA' ? 'Ar (MGA)' : 'EUR'}`)
       .join(', ');
 
+    // Explicit address updates in the newest message override older conversation context.
+    // Never interpret an address confirmation as confirmation of the entire order.
+    const addressUpdate = userMessage.trim().match(/(?:\b(?:mon|nouvelle)\s+adresse\s*(?:de livraison)?\s*(?:est|sera|:)\s*|\b(?:livraison|livrer)\s+(?:à|a|au|dans)\s+|^(?:oui[,\s]+)?(?:à|a|au)\s+)([^\n!?]+)$/iu)?.[1]?.trim();
     const systemInstruction = [
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
       'Réponds en texte brut adapté à Messenger et Instagram. N’utilise jamais de Markdown, de gras avec des astérisques, de titres avec #, ni de listes avec *. Pour les listes, utilise des tirets simples ou des lignes séparées.',
       'Indique systématiquement la devise après chaque montant (Ar pour MGA, € pour EUR), y compris le prix unitaire, le sous-total, la livraison et le total à payer. Ne déduis jamais la devise si elle est inconnue.',
       'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client. Lorsque le client répond à une question précédente (nom, adresse, quantité ou paiement), poursuis la commande en cours sans recommencer ni demander comment aider. Ne redemande pas les informations déjà connues.',
+      'Les informations les plus récentes du client priment. Toute modification du lieu de livraison annule le devis précédent : garde les articles et le nom, remplace l’adresse, appelle quote_order avec la nouvelle adresse et demande une nouvelle confirmation du total. Ne redemande jamais une adresse identique après un échec répété ; explique le blocage et propose une vérification humaine.',
+      addressUpdate ? 'Le dernier message contient une nouvelle adresse de livraison. Utilise cette adresse dans le prochain devis, sans reprendre l’ancienne. Ce message ne confirme pas une commande.' : '',
       'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
       'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
@@ -175,6 +180,8 @@ export class AiService {
     let response = await generate();
     let finalReply = response.text?.trim() || '';
     let quoteError = '';
+    let lastQuotedAddress = '';
+    const quoteAttempts = new Map<string, Record<string, unknown>>();
     let lastQuote: Awaited<ReturnType<OrderService['quoteOrder']>> | undefined;
     let orderCreated = false;
     let orderCreationError = '';
@@ -210,10 +217,25 @@ export class AiService {
               const item = (it ?? {}) as Record<string, unknown>;
               return { productId: String(item.productId ?? ''), quantity: Number(item.quantity) };
             }) : [];
-            const quote = await this.orderService.quoteOrder({ shopId, deliveryAddress: String(args.deliveryAddress ?? ''), items });
+            const deliveryAddress = addressUpdate || String(args.deliveryAddress ?? '').trim();
+            const key = JSON.stringify([deliveryAddress.toLowerCase(), items]);
+            const cached = quoteAttempts.get(key);
+            if (cached) {
+              toolResponseParts.push({ functionResponse: { name: call.name, response: cached } });
+              continue;
+            }
+            let quote: Awaited<ReturnType<OrderService['quoteOrder']>>;
+            try {
+              quote = await this.orderService.quoteOrder({ shopId, deliveryAddress, items });
+            } catch (err) {
+              quoteAttempts.set(key, { success: false, error: (err as Error).message, deliveryAddress });
+              throw err;
+            }
+            lastQuotedAddress = deliveryAddress;
+            quoteAttempts.set(key, { ...quote, success: true, deliveryAddress });
             lastQuote = quote;
             quoteError = '';
-            toolResponseParts.push({ functionResponse: { name: call.name, response: { ...quote, success: true } } });
+            toolResponseParts.push({ functionResponse: { name: call.name, response: { ...quote, success: true, deliveryAddress } } });
           } catch (err) {
             lastQuote = undefined;
             quoteError = (err as Error).message;
@@ -230,13 +252,14 @@ export class AiService {
           const previousAssistantText = previousAssistantMessage?.parts
             ?.map((part) => part.text ?? '')
             .join(' ') ?? '';
-          const clientConfirmed =
-            /^(oui|ok|okay|d'accord|daccord|je confirme|je valide|confirme|je confirme la commande|c'est bon|vas-y|allez-y)([.!?,\s]|$)/i.test(userMessage.trim()) ||
-            /\b(je confirme|je valide|je souhaite confirmer|commande confirmée)\b/i.test(userMessage);
+          const clientConfirmed = !addressUpdate &&
+            /^(?:oui|ok|okay|d['’]accord|daccord|je confirme(?: la commande| le devis)?|je valide(?: la commande| le devis)?|c['’]est bon|vas-y|allez-y)[.!?\s]*$/iu.test(userMessage.trim());
           const assistantAskedForConfirmation =
-            /\b(confirmez|confirmation|confirmer|valider|validez|je lance la commande|je peux enregistrer)\b/i.test(previousAssistantText);
+            /\b(confirmez|confirmation|confirmer|valider|validez)\b/i.test(previousAssistantText) &&
+            /total\s+(?:à payer|de la commande)/iu.test(previousAssistantText) &&
+            !/(?:pas pu|hors zone|non reconnue|impossible|échec)/iu.test(previousAssistantText);
 
-          if (!clientConfirmed || !assistantAskedForConfirmation) {
+          if (!isDirectMessage || !clientConfirmed || !assistantAskedForConfirmation) {
             orderCreationBlocked = true;
             toolResponseParts.push({
               functionResponse: {
@@ -341,17 +364,20 @@ export class AiService {
         return [
           'Voici le récapitulatif de votre commande :',
           ...quote.items.map(item => '- ' + item.productName + ' (x' + item.quantity + ') : ' + money(item.unitPrice * item.quantity)),
+          'Adresse de livraison : ' + lastQuotedAddress,
           'Sous-total : ' + money(quote.subtotal),
           'Livraison : ' + money(quote.deliveryFee),
           'Total à payer : ' + money(quote.totalAmount),
           'Confirmez-vous ce récapitulatif ?',
         ].join('\n');
       }
-      if (quoteError) return 'Je n’ai pas pu calculer le devis : ' + quoteError + ' Pouvez-vous vérifier les informations de votre commande ?';
+      if (quoteError) return 'Je n’ai pas pu calculer le devis : ' + quoteError + ' Si cette adresse est correcte, une vérification par la boutique est nécessaire.';
       return history.length
         ? 'Je n’ai pas pu finaliser la vérification de votre demande. Les informations déjà communiquées sont conservées. Pourriez-vous me préciser le dernier point à vérifier ?'
         : 'Comment puis-je vous aider aujourd’hui ?';
     };
+    if (!orderCreated && !orderCreationError && lastQuote) finalReply = contextualFallback();
+    if (!orderCreated && !lastQuote && quoteError) finalReply = contextualFallback();
     if (!finalReply || (history.length && /^comment puis-je vous aider aujourd[’']hui\s*\?$/i.test(finalReply.trim()))) {
       this.logger.warn('AI reply required contextual fallback');
       finalReply = contextualFallback();
