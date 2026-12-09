@@ -9,6 +9,10 @@ interface GeoapifyFeature {
     country_code?: string;
     state?: string;
     city?: string;
+    town?: string;
+    village?: string;
+    municipality?: string;
+    county?: string;
     postcode?: string;
     lat?: number;
     lon?: number;
@@ -69,7 +73,8 @@ export class DeliveryRecognitionService {
     const url = new URL('https://api.geoapify.com/v1/geocode/search');
     url.searchParams.set('text', address.trim());
     url.searchParams.set('format', 'geojson');
-    url.searchParams.set('limit', '1');
+    url.searchParams.set('limit', '5');
+    url.searchParams.set('lang', 'fr');
     url.searchParams.set('apiKey', this.getApiKey());
 
     let response: Response;
@@ -83,37 +88,36 @@ export class DeliveryRecognitionService {
     }
 
     const payload = (await response.json()) as { features?: GeoapifyFeature[] };
-    const place = payload.features?.[0]?.properties;
-    if (!place?.country) {
-      return { recognized: false, message: 'Adresse introuvable. Vérifiez le pays, la ville et la rue.' };
-    }
-
     const settings = await this.platformService.getShopSettings(shopId);
     const normalize = (value?: string | null) =>
-      (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-
-    const zones = settings.deliveryZones as Array<{
-      name: string; fee: number; currency?: 'EUR' | 'MGA'; countryCode?: string; country?: string;
-      region?: string; city?: string; postalCode?: string;
-    }>;
-    const matches = zones.filter((zone) => {
-      const hasStructuredRule = Boolean(zone.countryCode || zone.country || zone.region || zone.city || zone.postalCode);
-      if (!hasStructuredRule) return normalize(place.formatted).includes(normalize(zone.name)) ||
-        normalize(place.city).includes(normalize(zone.name)) ||
-        normalize(place.country).includes(normalize(zone.name));
-      return (!zone.countryCode || normalize(zone.countryCode) === normalize(place.country_code)) &&
-        (!zone.country || normalize(zone.country) === normalize(place.country)) &&
-        (!zone.region || normalize(zone.region) === normalize(place.state)) &&
-        (!zone.city || normalize(zone.city) === normalize(place.city)) &&
-        (!zone.postalCode || normalize(zone.postalCode) === normalize(place.postcode));
-    });
-
-    const matched = matches.sort((a, b) =>
-      Number(Boolean(b.postalCode)) - Number(Boolean(a.postalCode)) +
-      Number(Boolean(b.city)) - Number(Boolean(a.city)) +
-      Number(Boolean(b.region)) - Number(Boolean(a.region))
-    )[0];
-
+      (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/\bmajunga\b/g, 'mahajanga').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const same = (a?: string | null, b?: string | null) => Boolean(normalize(a)) && normalize(a) === normalize(b);
+    const contains = (text?: string | null, term?: string | null) =>
+      Boolean(normalize(term)) && (' ' + normalize(text) + ' ').includes(' ' + normalize(term) + ' ');
+    const zones = settings.deliveryZones;
+    const specificity = (zone: (typeof zones)[number]) =>
+      Number(Boolean(zone.postalCode)) * 8 + Number(Boolean(zone.city)) * 4 +
+      Number(Boolean(zone.region)) * 2 + Number(Boolean(zone.countryCode || zone.country));
+    const places = (payload.features ?? []).flatMap(feature => feature.properties?.country ? [feature.properties] : []);
+    const candidates = places.flatMap(place => zones.filter(zone => {
+      const structured = Boolean(zone.countryCode || zone.country || zone.region || zone.city || zone.postalCode);
+      const locality = [place.city, place.town, place.village, place.municipality, place.county];
+      if (!structured) return locality.some(value => same(value, zone.name)) ||
+        same(place.state, zone.name) || same(place.country, zone.name) || contains(place.formatted, zone.name);
+      if (zone.countryCode && !same(zone.countryCode, place.country_code)) return false;
+      if (zone.country && !same(zone.country, place.country) && !(zone.countryCode && same(zone.countryCode, place.country_code))) return false;
+      if (zone.postalCode && !same(zone.postalCode, place.postcode)) return false;
+      if (zone.region && !same(zone.region, place.state)) return false;
+      if (zone.city && !locality.some(value => same(value, zone.city)) &&
+          !(contains(place.formatted, zone.city) && contains(address, zone.city))) return false;
+      return true;
+    }).map(zone => ({ place, zone })));
+    // Respect the geocoder's best candidate; do not select an unrelated location just because it is deliverable.
+    const place = places[0];
+    if (!place) return { recognized: false, message: 'Adresse introuvable. Précisez la ville et le pays.' };
+    const matched = candidates.filter(candidate => candidate.place === place)
+      .sort((a, b) => specificity(b.zone) - specificity(a.zone))[0]?.zone;
     return {
       recognized: true,
       address: place.formatted ?? address.trim(),
@@ -121,7 +125,7 @@ export class DeliveryRecognitionService {
         country: place.country,
         countryCode: place.country_code?.toUpperCase() ?? null,
         region: place.state ?? null,
-        city: place.city ?? null,
+        city: place.city ?? place.town ?? place.village ?? place.municipality ?? null,
         postalCode: place.postcode ?? null,
         latitude: place.lat ?? null,
         longitude: place.lon ?? null,
