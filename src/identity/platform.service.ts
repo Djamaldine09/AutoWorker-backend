@@ -12,14 +12,14 @@ import { Order, OrderDocument } from '../orders/orders.schema';
 import { Conversation, ConversationDocument } from '../conversations/conversations.schema';
 import { AuthService } from './auth.service';
 import { CryptoService } from './crypto.service';
-import { Invitation, Shop, User } from './identity.schema';
+import { Invitation, Shop, User, PAYMENT_PROVIDERS } from './identity.schema';
 import type {
   ShopDocument,
   ShopStatus,
   StoredSubscriptionStatus,
   UserDocument,
 } from './identity.schema';
-import type { DeliveryZone } from './identity.schema';
+import type { DeliveryZone, ShopPaymentMethod } from './identity.schema';
 import type { AuthenticatedUser } from './auth.decorators';
 
 export interface DeliveryZoneInput {
@@ -230,6 +230,7 @@ export class PlatformService {
       subscriptionStatus: shop.subscriptionStatus,
       deliveryZones: shop.deliveryZones,
       paymentInstructions: shop.paymentInstructions,
+      paymentMethods: shop.paymentMethods ?? [],
       meta: {
         connected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
         accountBound: Boolean(shop.metaFacebookUserId),
@@ -250,6 +251,7 @@ export class PlatformService {
       name?: string;
       deliveryZones?: DeliveryZoneInput[];
       paymentInstructions?: string;
+      paymentMethods?: ShopPaymentMethod[];
     },
   ) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -277,6 +279,27 @@ export class PlatformService {
         throw new BadRequestException('Les instructions de paiement sont invalides.');
       }
       update.paymentInstructions = input.paymentInstructions.trim();
+    }
+
+    if (input.paymentMethods !== undefined) {
+      const methods = input.paymentMethods;
+      const validText = (value: unknown, max: number) => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/u.test(value);
+      if (!Array.isArray(methods) || methods.length > 20 || methods.some(method =>
+        !method || typeof method !== 'object' ||
+        !validText(method.id, 80) || !/^[a-zA-Z0-9_-]+$/.test(method.id) ||
+        !PAYMENT_PROVIDERS.includes(method.provider) ||
+        !validText(method.account, 200) || !validText(method.beneficiary, 150) ||
+        !['EUR', 'MGA'].includes(method.currency) || typeof method.enabled !== 'boolean' ||
+        typeof method.instructions !== 'string' || method.instructions.length > 500 ||
+        (['mvola', 'orange_money', 'airtel_money', 'papi'].includes(method.provider) && method.currency !== 'MGA')
+      ) || new Set(methods.map(method => method.id)).size !== methods.length) {
+        throw new BadRequestException('Moyens de paiement invalides. Vérifiez les comptes, les devises et les bénéficiaires.');
+      }
+      update.paymentMethods = methods.map(method => ({
+        id: method.id, provider: method.provider, account: method.account.trim(),
+        beneficiary: method.beneficiary.trim(), currency: method.currency,
+        enabled: method.enabled, instructions: method.instructions.trim(),
+      }));
     }
 
     if (input.deliveryZones !== undefined) {
