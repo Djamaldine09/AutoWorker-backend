@@ -9,6 +9,7 @@ import {
 import { ConversationService } from '../conversations/conversations.service';
 import { PlatformService } from '../identity/platform.service';
 import { OrderService } from '../orders/orders.service';
+import { PaymentProofService } from '../orders/payment-proof.service';
 import { ProductService } from '../products/products.service';
 
 @Injectable()
@@ -83,11 +84,21 @@ export class AiService {
     private readonly configService: ConfigService,
     private readonly productService: ProductService,
     private readonly orderService: OrderService,
+    private readonly payments: PaymentProofService,
     private readonly conversationService: ConversationService,
     private readonly platformService: PlatformService,
   ) {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY');
     this.ai = new GoogleGenAI({ apiKey });
+  }
+
+  async handlePaymentImage(params: { shopId: string; senderId: string; imageUrl: string; messageId?: string; caption?: string }): Promise<string> {
+    const reply = await this.payments.receive(params);
+    if (!reply) return '';
+    await this.conversationService.appendMessage(params.shopId, params.senderId, 'user', '[Image reçue : justificatif de paiement]');
+    if (await this.conversationService.getStatus(params.shopId, params.senderId) !== 'ai_handling') return '';
+    await this.conversationService.appendMessage(params.shopId, params.senderId, 'assistant', reply);
+    return reply;
   }
 
   async generateCustomerReply(params: {
@@ -151,7 +162,7 @@ export class AiService {
       'Annonce les frais de livraison dans leur devise configurée, sans conversion. Ne somme jamais des devises différentes. Appelle quote_order avant toute demande de confirmation. Présente le sous-total, les frais de livraison et le total à payer retournés par cet outil. Si le devis échoue, ne propose pas de confirmation. Après confirmation, transmets exactement le total et la devise confirmés à create_order.',
       'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
       'N’appelle JAMAIS create_order tant que le client n’a pas répondu explicitement qu’il confirme ce récapitulatif. Une simple question sur un produit ou une intention de commander ne vaut pas confirmation.',
-      'Après confirmation explicite, appelle create_order une seule fois. La réservation du stock est effectuée de manière atomique par le serveur pendant la création de la commande.',
+      'Après confirmation explicite, appelle create_order une seule fois. La commande reste en attente de paiement. Demande une capture du paiement dans ce message privé après avoir donné les instructions de paiement de la boutique. Ne prétends jamais que le paiement est reçu ou vérifié sur simple déclaration. Ne crée pas une nouvelle commande lorsque le client annonce avoir payé.',
       shopSettings.paymentInstructions
         ? `Instructions de paiement de la boutique : ${shopSettings.paymentInstructions}`
         : '',
@@ -184,6 +195,7 @@ export class AiService {
     const quoteAttempts = new Map<string, Record<string, unknown>>();
     let lastQuote: Awaited<ReturnType<OrderService['quoteOrder']>> | undefined;
     let orderCreated = false;
+    let paymentRequest = '';
     let orderCreationError = '';
     let orderCreationBlocked = false;
 
@@ -298,8 +310,11 @@ export class AiService {
               items: parsedItems,
               expectedTotal: args.expectedTotal,
               expectedCurrency: args.expectedCurrency,
+              requiresPaymentProof: true,
             });
             orderCreated = true;
+            const amount = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(createdOrder.totalAmount) + (createdOrder.currency === 'MGA' ? ' Ar' : ' €');
+            paymentRequest = ['Votre commande #' + String(createdOrder._id).slice(-6).toUpperCase() + ' est enregistrée et en attente de paiement.', 'Total à payer : ' + amount, shopSettings.paymentInstructions ? 'Instructions de paiement : ' + shopSettings.paymentInstructions : 'Contactez la boutique pour les instructions de paiement avant tout transfert.', 'Après le paiement, envoyez ici une capture lisible avec la référence de transaction. La commande sera confirmée après vérification de la réception des fonds.'].join('\n');
 
             toolResponseParts.push({
               functionResponse: {
@@ -348,7 +363,7 @@ export class AiService {
 
     // Ne jamais annoncer qu'une commande est enregistrée si la sauvegarde MongoDB n'a pas réussi.
     if (orderCreated) {
-      finalReply = finalReply || 'Votre commande est confirmée et enregistrée. Merci pour votre confiance !';
+      finalReply = paymentRequest || 'Votre commande est enregistrée et en attente de paiement. Envoyez la capture après avoir payé selon les instructions de la boutique.';
     } else if (orderCreationError) {
       finalReply = `Je n'ai pas pu enregistrer votre commande : ${orderCreationError} Merci de vérifier les informations ou de choisir une autre quantité.`;
     } else if (orderCreationBlocked) {
