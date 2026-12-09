@@ -1,4 +1,4 @@
-import { BadGatewayException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PlatformService } from './platform.service';
 
@@ -21,6 +21,7 @@ interface GeoapifyFeature {
 
 @Injectable()
 export class DeliveryRecognitionService {
+  private readonly logger = new Logger(DeliveryRecognitionService.name);
   constructor(
     private readonly configService: ConfigService,
     private readonly platformService: PlatformService,
@@ -81,32 +82,39 @@ export class DeliveryRecognitionService {
     const specificity = (zone: (typeof zones)[number]) =>
       Number(Boolean(zone.postalCode)) * 8 + Number(Boolean(zone.city)) * 4 +
       Number(Boolean(zone.region)) * 2 + Number(Boolean(zone.countryCode || zone.country));
-    // Exact configured destinations are authoritative for delivery pricing.
-    // Never accept a loose substring or bypass a more restrictive postal rule.
+    // A zone named exactly like its configured city is a city-wide tariff.
+    // Older autocomplete entries may contain an incidental postcode. Keep explicit
+    // postal restrictions for zones named differently (e.g. Zone C / 401).
+    const cityWide = (zone: (typeof zones)[number]) => Boolean(zone.city && same(zone.name, zone.city));
+    const requiresPostal = (zone: (typeof zones)[number]) => Boolean(zone.postalCode && !cityWide(zone));
     const requested = normalize(address);
-    const exact = zones.filter(zone => {
-      if (zone.postalCode) return false;
+    const localMatches = zones.filter(zone => {
+      if (requiresPostal(zone)) return false;
       const destination = zone.city || zone.region || zone.name;
       if (!destination) return false;
-      // A label such as "Zone C" is not a geographic destination when structured fields exist.
-      const aliases = [destination];
-      if (!zone.city && !zone.region && (zone.country || zone.countryCode)) {
-        if (!zone.country || !same(zone.name, zone.country)) return false;
+      const city = normalize(destination);
+      const suffixes = [city, normalize([destination, zone.country].filter(Boolean).join(' ')),
+        normalize([destination, zone.countryCode].filter(Boolean).join(' '))];
+      // Match a declared city at the end of an address, not arbitrary substrings.
+      // Other city names are never substituted for the customer's destination.
+      const cityDeclared = suffixes.some(suffix => requested === suffix || requested.endsWith(' ' + suffix));
+      if (!cityDeclared) return false;
+      // Country-only zones are not accepted as arbitrary city destinations.
+      if (!zone.city && !zone.region && (zone.country || zone.countryCode) && same(zone.name, zone.country)) {
+        return requested === normalize(zone.name);
       }
-      const variants = aliases.flatMap(name => [
-        normalize(name),
-        normalize([name, zone.country].filter(Boolean).join(' ')),
-        normalize([name, zone.countryCode].filter(Boolean).join(' ')),
-      ]);
-      return variants.includes(requested);
+      // A label-only zone is usable as the configured destination. If a more
+      // restrictive postcode zone exists for the same city, use geocoding instead.
+      return !zones.some(other => other !== zone && requiresPostal(other) &&
+        same(other.city, destination) && (!other.countryCode || !zone.countryCode || same(other.countryCode, zone.countryCode)));
     });
-    const ranked = exact.sort((a, b) => specificity(b) - specificity(a));
+    const ranked = localMatches.sort((a, b) => specificity(b) - specificity(a));
     const direct = ranked[0];
-    // Ambiguous names or conflicting prices must still be resolved geographically.
     if (direct && ranked.every(zone => zone.fee === direct.fee &&
         (zone.currency ?? 'EUR') === (direct.currency ?? 'EUR') &&
         normalize(zone.countryCode || zone.country) === normalize(direct.countryCode || direct.country) &&
         normalize(zone.region) === normalize(direct.region))) {
+      this.logger.debug('Delivery matched a declared configured destination');
       return {
         recognized: true,
         address: address.trim(),
@@ -142,7 +150,7 @@ export class DeliveryRecognitionService {
         same(place.state, zone.name) || same(place.country, zone.name) || contains(place.formatted, zone.name);
       if (zone.countryCode && !same(zone.countryCode, place.country_code)) return false;
       if (zone.country && !same(zone.country, place.country) && !(zone.countryCode && same(zone.countryCode, place.country_code))) return false;
-      if (zone.postalCode && !same(zone.postalCode, place.postcode)) return false;
+      if (requiresPostal(zone) && !same(zone.postalCode, place.postcode)) return false;
       if (zone.region && !same(zone.region, place.state)) return false;
       if (zone.city && !locality.some(value => same(value, zone.city)) &&
           !(contains(place.formatted, zone.city) && contains(address, zone.city))) return false;
@@ -153,6 +161,7 @@ export class DeliveryRecognitionService {
     if (!place) return { recognized: false, message: 'Adresse introuvable. Précisez la ville et le pays.' };
     const matched = candidates.filter(candidate => candidate.place === place)
       .sort((a, b) => specificity(b.zone) - specificity(a.zone))[0]?.zone;
+    if (!matched) this.logger.warn('Delivery recognition found no matching configured zone');
     return {
       recognized: true,
       address: place.formatted ?? address.trim(),
