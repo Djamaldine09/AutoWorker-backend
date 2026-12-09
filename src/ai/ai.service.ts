@@ -137,6 +137,8 @@ export class AiService {
 
     const systemInstruction = [
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
+      'Réponds en texte brut adapté à Messenger et Instagram. N’utilise jamais de Markdown, de gras avec des astérisques, de titres avec #, ni de listes avec *. Pour les listes, utilise des tirets simples ou des lignes séparées.',
+      'Indique systématiquement la devise après chaque montant (Ar pour MGA, € pour EUR), y compris le prix unitaire, le sous-total, la livraison et le total à payer. Ne déduis jamais la devise si elle est inconnue.',
       'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client.',
       'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
@@ -343,6 +345,18 @@ export class AiService {
     if (!finalReply) {
       finalReply = 'Comment puis-je vous aider aujourd’hui ?';
     }
+
+    // Meta messages are plain text: strip Markdown emphasis and list markers
+    // before both persistence and delivery, even if the model ignores the prompt.
+    finalReply = finalReply
+      .replace(/^\s{0,3}#{1,6}[ \t]+/gm, '')
+      .replace(/^([ \t]*)[*+][ \t]+/gm, '$1- ')
+      .replace(/\*{2,3}([^*\n]+)\*{2,3}/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/(?<!\w)\*([^*\n]+)\*(?!\w)/g, '$1')
+      .replace(/\*{2,}/g, '')
+      .trim();
+    if (!finalReply) finalReply = 'Comment puis-je vous aider aujourd’hui ?';
 
     // Seules les conversations de messages privés sont persistées ici.
     if (isDirectMessage) {
