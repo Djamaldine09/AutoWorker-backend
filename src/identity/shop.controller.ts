@@ -94,6 +94,17 @@ export class ShopController {
     return this.platformService.updateShopSettings(requireShopId(user), body);
   }
 
+  @Get('payments/papi')
+  async getPapiSettings(@CurrentUser() user: AuthenticatedUser) {
+    const result = await this.platformService.getMerchantPapiCredentials(requireShopId(user));
+    return { enabled: result.enabled, configured: Boolean(result.apiKey && result.secret) };
+  }
+
+  @Patch('payments/papi')
+  setPapiSettings(@CurrentUser() user: AuthenticatedUser, @Body() body: { enabled: boolean; apiKey?: string; secret?: string }) {
+    return this.platformService.setMerchantPapiCredentials(requireShopId(user), body);
+  }
+
   @Post('meta/facebook/pages')
   async listFacebookPages(
     @CurrentUser() user: AuthenticatedUser,
