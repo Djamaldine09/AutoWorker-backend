@@ -9,6 +9,7 @@ import {
 import { ConversationService } from '../conversations/conversations.service';
 import { PlatformService } from '../identity/platform.service';
 import { OrderService } from '../orders/orders.service';
+import { MerchantPapiService } from '../orders/merchant-papi.service';
 import { PaymentProofService } from '../orders/payment-proof.service';
 import { ProductService } from '../products/products.service';
 
@@ -85,6 +86,7 @@ export class AiService {
     private readonly productService: ProductService,
     private readonly orderService: OrderService,
     private readonly payments: PaymentProofService,
+    private readonly merchantPapi: MerchantPapiService,
     private readonly conversationService: ConversationService,
     private readonly platformService: PlatformService,
   ) {
@@ -93,7 +95,9 @@ export class AiService {
   }
 
   async handlePaymentImage(params: { shopId: string; senderId: string; imageUrl: string; messageId?: string; caption?: string }): Promise<string> {
-    const reply = await this.payments.receive(params);
+    const proofReply = await this.payments.receive(params);
+    if (!proofReply) return '';
+    const reply = await this.merchantPapi.checkCustomer(params.shopId, params.senderId) ?? proofReply;
     if (!reply) return '';
     await this.conversationService.appendMessage(params.shopId, params.senderId, 'user', '[Image reçue : justificatif de paiement]');
     if (await this.conversationService.getStatus(params.shopId, params.senderId) !== 'ai_handling') return '';
@@ -107,6 +111,8 @@ export class AiService {
     userMessage: string;
     contextProductHint?: string;
     channel?: 'direct_message' | 'comment';
+    paymentChannel?: 'facebook' | 'instagram';
+    paymentPageId?: string;
   }): Promise<string> {
     const {
       shopId,
@@ -116,6 +122,14 @@ export class AiService {
       channel = 'direct_message',
     } = params;
     const isDirectMessage = channel === 'direct_message';
+    if (isDirectMessage && /^(?:j['’]ai pay[ée]|paiement effectu[ée]|v[ée]rifiez? (?:mon|le) paiement|lien de paiement|j['’]ai effectu[ée] le paiement)[.!\s]*$/iu.test(userMessage.trim()) && await this.conversationService.getStatus(shopId, senderId) === 'ai_handling') {
+      const paymentReply = await this.merchantPapi.checkCustomer(shopId, senderId);
+      if (paymentReply) {
+        await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
+        await this.conversationService.appendMessage(shopId, senderId, 'assistant', paymentReply);
+        return paymentReply;
+      }
+    }
 
     // Les commentaires sont traités indépendamment : aucun historique DM ni statut
     // de conversation privée ne doit influencer leur réponse.
@@ -322,6 +336,17 @@ export class AiService {
             const amount = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(createdOrder.totalAmount) + (createdOrder.currency === 'MGA' ? ' Ar' : ' €');
             paymentRequest = ['Votre commande #' + String(createdOrder._id).slice(-6).toUpperCase() + ' est enregistrée et en attente de paiement.', 'Total à payer : ' + amount, 'Instructions de paiement :\n' + paymentOptions(createdOrder.currency ?? 'EUR'), 'Après le paiement, envoyez ici une capture lisible avec la référence de transaction. La commande sera confirmée après vérification de la réception des fonds.'].join('\n');
 
+            if (shopSettings.merchantPapiEnabled && createdOrder.currency === 'MGA') {
+              try {
+                const link = await this.merchantPapi.checkout(createdOrder, params.paymentChannel, params.paymentPageId);
+                paymentRequest = link
+                  ? ['Votre commande #' + String(createdOrder._id).slice(-6).toUpperCase() + ' est enregistrée.', 'Total à payer : ' + amount, 'Payez via ce lien sécurisé Papi : ' + link, 'Après le paiement, la commande sera confirmée automatiquement. Vous pouvez aussi envoyer votre capture ici.'].join('\n')
+                  : 'Votre commande est enregistrée. Contactez la boutique pour obtenir votre lien Papi avant tout paiement.';
+              } catch {
+                this.logger.warn('Merchant Papi checkout unavailable');
+                paymentRequest = 'Votre commande est enregistrée. Le lien Papi n’a pas pu être généré. Contactez la boutique ou envoyez « lien de paiement » avant tout transfert.';
+              }
+            }
             toolResponseParts.push({
               functionResponse: {
                 name: call.name,
