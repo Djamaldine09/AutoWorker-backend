@@ -161,7 +161,9 @@ export class AiService {
     const formatMethods = (currency: 'EUR' | 'MGA') => configuredMethods
       .filter(method => method.enabled && method.currency === currency)
       .map(method => paymentLabels[method.provider] + ' : ' + method.account + ' — bénéficiaire : ' + method.beneficiary + (method.instructions ? ' — ' + method.instructions : '')).join('\n');
-    const paymentOptions = (currency: 'EUR' | 'MGA') => configuredMethods.length
+    const paymentOptions = (currency: 'EUR' | 'MGA') => currency === 'MGA' && shopSettings.merchantPapiEnabled
+      ? 'Paiement via le lien sécurisé Papi unique, généré après enregistrement de la commande. Ne communique pas de coordonnées de transfert direct pour cette commande.'
+      : configuredMethods.length
       ? formatMethods(currency) || 'Aucun moyen de paiement actif pour cette devise. Contactez la boutique avant tout transfert.'
       : shopSettings.paymentInstructions || 'Contactez la boutique pour les instructions de paiement avant tout transfert.';
     const deliveryInstructions = shopSettings.deliveryZones
@@ -431,7 +433,7 @@ export class AiService {
 
     // Meta messages are plain text: strip Markdown emphasis and list markers
     // before both persistence and delivery, even if the model ignores the prompt.
-    finalReply = finalReply
+    if (!orderCreated) finalReply = finalReply
       .replace(/^\s{0,3}#{1,6}[ \t]+/gm, '')
       .replace(/^([ \t]*)[*+][ \t]+/gm, '$1- ')
       .replace(/\*{2,3}([^*\n]+)\*{2,3}/g, '$1')
