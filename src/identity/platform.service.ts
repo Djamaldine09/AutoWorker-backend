@@ -231,6 +231,7 @@ export class PlatformService {
       deliveryZones: shop.deliveryZones,
       paymentInstructions: shop.paymentInstructions,
       paymentMethods: shop.paymentMethods ?? [],
+      merchantPapiEnabled: Boolean(shop.merchantPapiEnabled),
       meta: {
         connected: Boolean(shop.metaPageId && shop.encryptedMetaAccessToken),
         accountBound: Boolean(shop.metaFacebookUserId),
@@ -262,6 +263,7 @@ export class PlatformService {
       name?: string;
       deliveryZones?: DeliveryZone[];
       paymentInstructions?: string;
+      paymentMethods?: ShopPaymentMethod[];
     } = {};
 
     if (input.name !== undefined) {
@@ -347,6 +349,27 @@ export class PlatformService {
       .exec();
     if (!shop) throw new NotFoundException('Boutique introuvable.');
     return this.getShopSettings(String(shop._id));
+  }
+
+  async getMerchantPapiCredentials(shopId: string) {
+    const shop = await this.shopModel.findById(shopId).select('+encryptedMerchantPapiKey +encryptedMerchantPapiSecret').exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+    return { enabled: Boolean(shop.merchantPapiEnabled), apiKey: shop.encryptedMerchantPapiKey ? this.cryptoService.decrypt(shop.encryptedMerchantPapiKey) : null, secret: shop.encryptedMerchantPapiSecret ? this.cryptoService.decrypt(shop.encryptedMerchantPapiSecret) : null };
+  }
+
+  async setMerchantPapiCredentials(shopId: string, input: { enabled: boolean; apiKey?: string; secret?: string }) {
+    if (!input || typeof input.enabled !== 'boolean') throw new BadRequestException('Configuration Papi invalide.');
+    if ((input.apiKey !== undefined && (typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 512 || /\s/.test(input.apiKey.trim()))) ||
+        (input.secret !== undefined && (typeof input.secret !== 'string' || !/^pwhsec_[a-f0-9]{64}$/.test(input.secret.trim())))) throw new BadRequestException('Clé API ou secret Papi invalide.');
+    const previous = await this.getMerchantPapiCredentials(shopId);
+    const apiKey = input.apiKey?.trim() || previous.apiKey;
+    const secret = input.secret?.trim() || previous.secret;
+    if (input.enabled && (!apiKey || !secret)) throw new BadRequestException('Renseignez la clé API et le secret de signature Papi.');
+    const set: { merchantPapiEnabled: boolean; encryptedMerchantPapiKey?: string; encryptedMerchantPapiSecret?: string } = { merchantPapiEnabled: input.enabled };
+    if (input.apiKey && apiKey) set.encryptedMerchantPapiKey = this.cryptoService.encrypt(apiKey);
+    if (input.secret && secret) set.encryptedMerchantPapiSecret = this.cryptoService.encrypt(secret);
+    await this.shopModel.updateOne({ _id: shopId }, { $set: set }).exec();
+    return { enabled: input.enabled, configured: Boolean(apiKey && secret) };
   }
 
   async assertFacebookBinding(shopId: string, facebookUserId: string, pageId?: string) {
