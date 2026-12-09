@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { META_DM_RECEIPT, MetaDirectMessageReceiptSchema, MetaDirectMessageDedupService } from './meta-direct-message-dedup.service';
 import { AiModule } from '../ai/ai.module';
 import { IdentityModule } from '../identity/identity.module';
 import { ProductsModule } from '../products/products.module';
@@ -8,8 +10,8 @@ import { WebhookController } from './webhook.controller';
 import { WebhookService } from './webhook.service';
 
 @Module({
-  imports: [AiModule, IdentityModule, ProductsModule, MetaImportModule, CommentsModule],
+  imports: [MongooseModule.forFeature([{ name: META_DM_RECEIPT, schema: MetaDirectMessageReceiptSchema }]), AiModule, IdentityModule, ProductsModule, MetaImportModule, CommentsModule],
   controllers: [WebhookController],
-  providers: [WebhookService]
+  providers: [WebhookService, MetaDirectMessageDedupService]
 })
 export class WebhookModule {}
