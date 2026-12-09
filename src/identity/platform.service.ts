@@ -31,6 +31,7 @@ export interface DeliveryZoneInput {
   region?: string | null;
   city?: string | null;
   postalCode?: string | null;
+  postalRestriction?: boolean;
 }
 
 @Injectable()
@@ -295,7 +296,8 @@ export class PlatformService {
             (zone.country !== undefined && zone.country !== null && typeof zone.country !== 'string') ||
             (zone.region !== undefined && zone.region !== null && typeof zone.region !== 'string') ||
             (zone.city !== undefined && zone.city !== null && typeof zone.city !== 'string') ||
-            (zone.postalCode !== undefined && zone.postalCode !== null && typeof zone.postalCode !== 'string'),
+            (zone.postalCode !== undefined && zone.postalCode !== null && typeof zone.postalCode !== 'string') ||
+            (zone.postalRestriction !== undefined && typeof zone.postalRestriction !== 'boolean'),
         )
       ) {
         throw new BadRequestException('Les zones et tarifs de livraison sont invalides.');
@@ -309,6 +311,7 @@ export class PlatformService {
         region: zone.region?.trim() || null,
         city: zone.city?.trim() || null,
         postalCode: zone.postalCode?.trim() || null,
+        postalRestriction: zone.postalRestriction,
       }));
     }
 
