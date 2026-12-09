@@ -16,6 +16,7 @@ export interface CreateOrderInput {
   items: Array<{ productId: string; quantity: number }>;
   expectedTotal?: number;
   expectedCurrency?: 'EUR' | 'MGA';
+  requiresPaymentProof?: boolean;
 }
 
 export type QuoteOrderInput = Pick<CreateOrderInput, 'shopId' | 'deliveryAddress' | 'items'>;
@@ -188,6 +189,7 @@ export class OrderService {
         totalAmount,
         currency: currency ?? 'EUR',
         status: 'pending',
+        ...(input.requiresPaymentProof ? { paymentStatus: 'awaiting' } : {}),
       });
 
       return await order.save();
@@ -217,15 +219,19 @@ export class OrderService {
     orderId: string,
     status: OrderStatus,
   ): Promise<OrderDocument> {
+    const paymentGuard = status === 'confirmed' || status === 'delivered'
+      ? { $or: [{ paymentStatus: { $exists: false } }, { paymentStatus: 'verified' }] }
+      : {};
     const updated = await this.orderModel
       .findOneAndUpdate(
-        { _id: orderId, shopId },
+        { _id: orderId, shopId, ...paymentGuard },
         { $set: { status } },
         { returnDocument: 'after', runValidators: true },
       )
       .exec();
 
     if (!updated) {
+      if (await this.orderModel.exists({ _id: orderId, shopId })) throw new BadRequestException('Le paiement doit être vérifié avant de confirmer ou livrer cette commande.');
       throw new NotFoundException('Commande introuvable');
     }
 
