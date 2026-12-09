@@ -70,6 +70,52 @@ export class DeliveryRecognitionService {
   }
 
   async recognize(shopId: string, address: string) {
+    const settings = await this.platformService.getShopSettings(shopId);
+    const normalize = (value?: string | null) =>
+      (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/\bmajunga\b/g, 'mahajanga').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const same = (a?: string | null, b?: string | null) => Boolean(normalize(a)) && normalize(a) === normalize(b);
+    const contains = (text?: string | null, term?: string | null) =>
+      Boolean(normalize(term)) && (' ' + normalize(text) + ' ').includes(' ' + normalize(term) + ' ');
+    const zones = settings.deliveryZones;
+    const specificity = (zone: (typeof zones)[number]) =>
+      Number(Boolean(zone.postalCode)) * 8 + Number(Boolean(zone.city)) * 4 +
+      Number(Boolean(zone.region)) * 2 + Number(Boolean(zone.countryCode || zone.country));
+    // Exact configured destinations are authoritative for delivery pricing.
+    // Never accept a loose substring or bypass a more restrictive postal rule.
+    const requested = normalize(address);
+    const exact = zones.filter(zone => {
+      if (zone.postalCode) return false;
+      const destination = zone.city || zone.region || zone.name;
+      if (!destination) return false;
+      // A label such as "Zone C" is not a geographic destination when structured fields exist.
+      const aliases = [destination];
+      if (!zone.city && !zone.region && (zone.country || zone.countryCode)) {
+        if (!zone.country || !same(zone.name, zone.country)) return false;
+      }
+      const variants = aliases.flatMap(name => [
+        normalize(name),
+        normalize([name, zone.country].filter(Boolean).join(' ')),
+        normalize([name, zone.countryCode].filter(Boolean).join(' ')),
+      ]);
+      return variants.includes(requested);
+    });
+    const ranked = exact.sort((a, b) => specificity(b) - specificity(a));
+    const direct = ranked[0];
+    // Ambiguous names or conflicting prices must still be resolved geographically.
+    if (direct && ranked.every(zone => zone.fee === direct.fee &&
+        (zone.currency ?? 'EUR') === (direct.currency ?? 'EUR') &&
+        normalize(zone.countryCode || zone.country) === normalize(direct.countryCode || direct.country) &&
+        normalize(zone.region) === normalize(direct.region))) {
+      return {
+        recognized: true,
+        address: address.trim(),
+        deliveryAvailable: true,
+        deliveryZone: { name: direct.name, fee: direct.fee, currency: direct.currency ?? 'EUR' },
+        message: 'Destination reconnue dans les zones configurées de la boutique.',
+      };
+    }
+
     const url = new URL('https://api.geoapify.com/v1/geocode/search');
     url.searchParams.set('text', address.trim());
     url.searchParams.set('format', 'geojson');
@@ -88,17 +134,6 @@ export class DeliveryRecognitionService {
     }
 
     const payload = (await response.json()) as { features?: GeoapifyFeature[] };
-    const settings = await this.platformService.getShopSettings(shopId);
-    const normalize = (value?: string | null) =>
-      (value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-        .replace(/\bmajunga\b/g, 'mahajanga').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-    const same = (a?: string | null, b?: string | null) => Boolean(normalize(a)) && normalize(a) === normalize(b);
-    const contains = (text?: string | null, term?: string | null) =>
-      Boolean(normalize(term)) && (' ' + normalize(text) + ' ').includes(' ' + normalize(term) + ' ');
-    const zones = settings.deliveryZones;
-    const specificity = (zone: (typeof zones)[number]) =>
-      Number(Boolean(zone.postalCode)) * 8 + Number(Boolean(zone.city)) * 4 +
-      Number(Boolean(zone.region)) * 2 + Number(Boolean(zone.countryCode || zone.country));
     const places = (payload.features ?? []).flatMap(feature => feature.properties?.country ? [feature.properties] : []);
     const candidates = places.flatMap(place => zones.filter(zone => {
       const structured = Boolean(zone.countryCode || zone.country || zone.region || zone.city || zone.postalCode);
