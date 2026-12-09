@@ -87,6 +87,21 @@ export class DeliveryZone {
 
 export const DeliveryZoneSchema = SchemaFactory.createForClass(DeliveryZone);
 
+export const PAYMENT_PROVIDERS = ['mvola', 'orange_money', 'airtel_money', 'papi', 'stripe', 'paypal', 'bank_transfer', 'other'] as const;
+export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
+
+@Schema({ _id: false })
+export class ShopPaymentMethod {
+  @Prop({ type: String, required: true }) id: string;
+  @Prop({ type: String, enum: [...PAYMENT_PROVIDERS], required: true }) provider: PaymentProvider;
+  @Prop({ type: String, required: true }) account: string;
+  @Prop({ type: String, required: true }) beneficiary: string;
+  @Prop({ type: String, enum: ['EUR', 'MGA'], required: true }) currency: 'EUR' | 'MGA';
+  @Prop({ type: Boolean, default: true }) enabled: boolean;
+  @Prop({ type: String, default: '' }) instructions: string;
+}
+export const ShopPaymentMethodSchema = SchemaFactory.createForClass(ShopPaymentMethod);
+
 @Schema({ timestamps: true })
 export class Shop {
   @Prop({ required: true, trim: true })
@@ -174,6 +189,9 @@ export class Shop {
 
   @Prop({ default: '' })
   paymentInstructions: string;
+
+  @Prop({ type: [ShopPaymentMethodSchema], default: [] })
+  paymentMethods: ShopPaymentMethod[];
 
   @Prop({ type: Date, default: null })
   lastWebhookAt: Date | null;
