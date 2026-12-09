@@ -176,7 +176,7 @@ export class PaymentProofService {
         ...(input.messageId ? { paymentProofMessageId: input.messageId } : {}),
       } }, { returnDocument: 'after' }).exec();
       if (!saved) return 'Le statut de cette commande a changé. Contactez la boutique pour vérifier votre paiement.';
-      if (matches && receipt.success && receipt.reference) {
+      if (!order.papiOrderReference && matches && receipt.success && receipt.reference) {
         try {
           const verifiedKey = await this.verifyWithProvider(order, receipt);
           if (verifiedKey) {
@@ -220,6 +220,7 @@ export class PaymentProofService {
       if (!result) throw new ConflictException('Le statut a changé. Actualisez la page.');
       return result;
     }
+    if (order.papiOrderReference) throw new ConflictException('Cette commande utilise un lien Papi : seule la vérification du prestataire peut confirmer le paiement.');
     if (!order.paymentReference || order.paymentProofAmount !== order.totalAmount || order.paymentProofCurrency !== (order.currency ?? 'EUR')) {
       throw new BadRequestException('Une capture lisible avec la référence, le montant et la devise exacts est nécessaire.');
     }
