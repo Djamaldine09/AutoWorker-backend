@@ -117,7 +117,7 @@ export class AiService {
       ? await this.conversationService.getRecentHistoryAsGeminiContents(
           shopId,
           senderId,
-          12,
+          30,
         )
       : [];
 
@@ -139,7 +139,7 @@ export class AiService {
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
       'Réponds en texte brut adapté à Messenger et Instagram. N’utilise jamais de Markdown, de gras avec des astérisques, de titres avec #, ni de listes avec *. Pour les listes, utilise des tirets simples ou des lignes séparées.',
       'Indique systématiquement la devise après chaque montant (Ar pour MGA, € pour EUR), y compris le prix unitaire, le sous-total, la livraison et le total à payer. Ne déduis jamais la devise si elle est inconnue.',
-      'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client.',
+      'Utilise l’historique de conversation pour te souvenir des choix déjà faits par le client. Lorsque le client répond à une question précédente (nom, adresse, quantité ou paiement), poursuis la commande en cours sans recommencer ni demander comment aider. Ne redemande pas les informations déjà connues.',
       'Respecte la devise EUR ou MGA retournée par le catalogue (MGA = Ar). Ne convertis jamais les prix. Les commandes doivent contenir des articles de même devise ; propose des commandes séparées si nécessaire.',
       'Ne jamais inventer un prix ou un stock : appelle toujours search_products avant d’annoncer un tarif ou une disponibilité.',
       'Si le client manifeste son intention de commander, collecte son nom complet, son adresse ou quartier de livraison, les produits et les quantités. Vérifie chaque produit, son prix et son stock avec search_products.',
@@ -166,30 +166,21 @@ export class AiService {
       },
     ];
 
-    const response = await this.ai.models.generateContent({
+    const tools = [{ functionDeclarations: [this.searchProductsTool, this.quoteOrderTool, this.createOrderTool] }];
+    const generate = () => this.ai.models.generateContent({
       model: 'gemini-3.5-flash-lite',
       contents,
-      config: {
-        systemInstruction,
-        temperature: 0.2,
-        tools: [
-          {
-            functionDeclarations: [
-              this.searchProductsTool,
-              this.quoteOrderTool,
-              this.createOrderTool,
-            ],
-          },
-        ],
-      },
+      config: { systemInstruction, temperature: 0.2, tools },
     });
-
+    let response = await generate();
     let finalReply = response.text?.trim() || '';
+    let quoteError = '';
+    let lastQuote: Awaited<ReturnType<OrderService['quoteOrder']>> | undefined;
     let orderCreated = false;
     let orderCreationError = '';
     let orderCreationBlocked = false;
 
-    if (response.functionCalls && response.functionCalls.length > 0) {
+    for (let round = 0; round < 5 && response.functionCalls?.length; round++) {
       const toolResponseParts: import('@google/genai').Part[] = [];
 
       for (const call of response.functionCalls) {
@@ -220,11 +211,19 @@ export class AiService {
               return { productId: String(item.productId ?? ''), quantity: Number(item.quantity) };
             }) : [];
             const quote = await this.orderService.quoteOrder({ shopId, deliveryAddress: String(args.deliveryAddress ?? ''), items });
+            lastQuote = quote;
+            quoteError = '';
             toolResponseParts.push({ functionResponse: { name: call.name, response: { ...quote, success: true } } });
           } catch (err) {
-            toolResponseParts.push({ functionResponse: { name: call.name, response: { success: false, error: (err as Error).message } } });
+            lastQuote = undefined;
+            quoteError = (err as Error).message;
+            toolResponseParts.push({ functionResponse: { name: call.name, response: { success: false, error: quoteError } } });
           }
         } else if (call.name === 'create_order') {
+          if (orderCreated) {
+            toolResponseParts.push({ functionResponse: { name: call.name, response: { created: true, message: 'Commande déjà enregistrée dans ce tour. Ne pas créer de doublon.' } } });
+            continue;
+          }
           const previousAssistantMessage = [...history]
             .reverse()
             .find((entry) => entry.role === 'model');
@@ -311,24 +310,17 @@ export class AiService {
         role: 'model',
         parts: response.functionCalls.map((fc) => ({ functionCall: fc })),
       };
-
-      const followUpResponse = await this.ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: [
-          ...contents,
-          modelTurnContent,
-          {
-            role: 'user',
-            parts: toolResponseParts,
-          },
-        ],
-        config: {
-          systemInstruction,
-          temperature: 0.2,
-        },
-      });
-
-      finalReply = followUpResponse.text?.trim() || '';
+      contents.push(modelTurnContent, { role: 'user', parts: toolResponseParts });
+      // Keep tools available for successive search -> quote -> response steps.
+      // The last round forces a textual response, without additional side effects.
+      response = round === 4 || orderCreated
+        ? await this.ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite', contents,
+            config: { systemInstruction, temperature: 0.2 },
+          })
+        : await generate();
+      finalReply = response.text?.trim() || '';
+      if (orderCreated) break;
     }
 
     // Ne jamais annoncer qu'une commande est enregistrée si la sauvegarde MongoDB n'a pas réussi.
@@ -342,8 +334,27 @@ export class AiService {
       finalReply = 'Je n’ai pas encore créé de commande. Indiquez les produits et quantités souhaités ; je vérifierai le stock et vous présenterai un récapitulatif à confirmer.';
     }
 
-    if (!finalReply) {
-      finalReply = 'Comment puis-je vous aider aujourd’hui ?';
+    const contextualFallback = () => {
+      if (lastQuote) {
+        const quote = lastQuote;
+        const money = (amount: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(amount) + (quote.currency === 'MGA' ? ' Ar' : ' €');
+        return [
+          'Voici le récapitulatif de votre commande :',
+          ...quote.items.map(item => '- ' + item.productName + ' (x' + item.quantity + ') : ' + money(item.unitPrice * item.quantity)),
+          'Sous-total : ' + money(quote.subtotal),
+          'Livraison : ' + money(quote.deliveryFee),
+          'Total à payer : ' + money(quote.totalAmount),
+          'Confirmez-vous ce récapitulatif ?',
+        ].join('\n');
+      }
+      if (quoteError) return 'Je n’ai pas pu calculer le devis : ' + quoteError + ' Pouvez-vous vérifier les informations de votre commande ?';
+      return history.length
+        ? 'Je n’ai pas pu finaliser la vérification de votre demande. Les informations déjà communiquées sont conservées. Pourriez-vous me préciser le dernier point à vérifier ?'
+        : 'Comment puis-je vous aider aujourd’hui ?';
+    };
+    if (!finalReply || (history.length && /^comment puis-je vous aider aujourd[’']hui\s*\?$/i.test(finalReply.trim()))) {
+      this.logger.warn('AI reply required contextual fallback');
+      finalReply = contextualFallback();
     }
 
     // Meta messages are plain text: strip Markdown emphasis and list markers
@@ -356,7 +367,7 @@ export class AiService {
       .replace(/(?<!\w)\*([^*\n]+)\*(?!\w)/g, '$1')
       .replace(/\*{2,}/g, '')
       .trim();
-    if (!finalReply) finalReply = 'Comment puis-je vous aider aujourd’hui ?';
+    if (!finalReply) finalReply = contextualFallback();
 
     // Seules les conversations de messages privés sont persistées ici.
     if (isDirectMessage) {
