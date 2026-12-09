@@ -97,7 +97,7 @@ export class AiService {
   async handlePaymentImage(params: { shopId: string; senderId: string; imageUrl: string; messageId?: string; caption?: string }): Promise<string> {
     const proofReply = await this.payments.receive(params);
     if (!proofReply) return '';
-    const reply = await this.merchantPapi.checkCustomer(params.shopId, params.senderId) ?? proofReply;
+    const reply = await this.merchantPapi.checkCustomer(params.shopId, params.senderId, params.caption) ?? proofReply;
     if (!reply) return '';
     await this.conversationService.appendMessage(params.shopId, params.senderId, 'user', '[Image reçue : justificatif de paiement]');
     if (await this.conversationService.getStatus(params.shopId, params.senderId) !== 'ai_handling') return '';
@@ -123,7 +123,7 @@ export class AiService {
     } = params;
     const isDirectMessage = channel === 'direct_message';
     if (isDirectMessage && /^(?:j['’]ai pay[ée]|paiement effectu[ée]|v[ée]rifiez? (?:mon|le) paiement|lien de paiement|j['’]ai effectu[ée] le paiement)[.!\s]*$/iu.test(userMessage.trim()) && await this.conversationService.getStatus(shopId, senderId) === 'ai_handling') {
-      const paymentReply = await this.merchantPapi.checkCustomer(shopId, senderId);
+      const paymentReply = await this.merchantPapi.checkCustomer(shopId, senderId, userMessage);
       if (paymentReply) {
         await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
         await this.conversationService.appendMessage(shopId, senderId, 'assistant', paymentReply);
