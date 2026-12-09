@@ -220,7 +220,7 @@ export class OrderService {
     status: OrderStatus,
   ): Promise<OrderDocument> {
     const paymentGuard = status === 'confirmed' || status === 'delivered'
-      ? { $or: [{ paymentStatus: { $exists: false } }, { paymentStatus: 'verified' }] }
+      ? { $or: [{ paymentStatus: { $exists: false } }, { paymentStatus: 'verified' as const }] }
       : {};
     const updated = await this.orderModel
       .findOneAndUpdate(
