@@ -142,6 +142,14 @@ export class AiService {
       return '';
     }
     const shopSettings = await this.platformService.getShopSettings(shopId);
+    const paymentLabels: Record<string, string> = { mvola: 'MVola', orange_money: 'Orange Money', airtel_money: 'Airtel Money', papi: 'Papi', stripe: 'Stripe', paypal: 'PayPal', bank_transfer: 'Virement bancaire', other: 'Autre' };
+    const configuredMethods = shopSettings.paymentMethods ?? [];
+    const formatMethods = (currency: 'EUR' | 'MGA') => configuredMethods
+      .filter(method => method.enabled && method.currency === currency)
+      .map(method => paymentLabels[method.provider] + ' : ' + method.account + ' — bénéficiaire : ' + method.beneficiary + (method.instructions ? ' — ' + method.instructions : '')).join('\n');
+    const paymentOptions = (currency: 'EUR' | 'MGA') => configuredMethods.length
+      ? formatMethods(currency) || 'Aucun moyen de paiement actif pour cette devise. Contactez la boutique avant tout transfert.'
+      : shopSettings.paymentInstructions || 'Contactez la boutique pour les instructions de paiement avant tout transfert.';
     const deliveryInstructions = shopSettings.deliveryZones
       .map((zone) => `${zone.name}: ${zone.fee} ${zone.currency === 'MGA' ? 'Ar (MGA)' : 'EUR'}`)
       .join(', ');
@@ -163,9 +171,7 @@ export class AiService {
       'Avant toute création, présente un récapitulatif clair (articles, quantités, prix, total et adresse), puis demande explicitement au client de confirmer.',
       'N’appelle JAMAIS create_order tant que le client n’a pas répondu explicitement qu’il confirme ce récapitulatif. Une simple question sur un produit ou une intention de commander ne vaut pas confirmation.',
       'Après confirmation explicite, appelle create_order une seule fois. La commande reste en attente de paiement. Demande une capture du paiement dans ce message privé après avoir donné les instructions de paiement de la boutique. Ne prétends jamais que le paiement est reçu ou vérifié sur simple déclaration. Ne crée pas une nouvelle commande lorsque le client annonce avoir payé.',
-      shopSettings.paymentInstructions
-        ? `Instructions de paiement de la boutique : ${shopSettings.paymentInstructions}`
-        : '',
+      'Moyens de paiement configurés par la boutique (ne propose que ceux de la devise du devis, ne jamais inventer de compte) : EUR : ' + paymentOptions('EUR') + '\nMGA : ' + paymentOptions('MGA'),
       deliveryInstructions
         ? `Zones et tarifs de livraison : ${deliveryInstructions}`
         : '',
@@ -314,7 +320,7 @@ export class AiService {
             });
             orderCreated = true;
             const amount = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(createdOrder.totalAmount) + (createdOrder.currency === 'MGA' ? ' Ar' : ' €');
-            paymentRequest = ['Votre commande #' + String(createdOrder._id).slice(-6).toUpperCase() + ' est enregistrée et en attente de paiement.', 'Total à payer : ' + amount, shopSettings.paymentInstructions ? 'Instructions de paiement : ' + shopSettings.paymentInstructions : 'Contactez la boutique pour les instructions de paiement avant tout transfert.', 'Après le paiement, envoyez ici une capture lisible avec la référence de transaction. La commande sera confirmée après vérification de la réception des fonds.'].join('\n');
+            paymentRequest = ['Votre commande #' + String(createdOrder._id).slice(-6).toUpperCase() + ' est enregistrée et en attente de paiement.', 'Total à payer : ' + amount, 'Instructions de paiement :\n' + paymentOptions(createdOrder.currency ?? 'EUR'), 'Après le paiement, envoyez ici une capture lisible avec la référence de transaction. La commande sera confirmée après vérification de la réception des fonds.'].join('\n');
 
             toolResponseParts.push({
               functionResponse: {
