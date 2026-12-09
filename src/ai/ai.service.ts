@@ -122,7 +122,7 @@ export class AiService {
       channel = 'direct_message',
     } = params;
     const isDirectMessage = channel === 'direct_message';
-    if (isDirectMessage && /^(?:j['’]ai pay[ée]|paiement effectu[ée]|v[ée]rifiez? (?:mon|le) paiement|lien de paiement|j['’]ai effectu[ée] le paiement)[.!\s]*$/iu.test(userMessage.trim()) && await this.conversationService.getStatus(shopId, senderId) === 'ai_handling') {
+    if (isDirectMessage && /^(?:j['’]ai pay[ée]|paiement effectu[ée]|v[ée]rifiez? (?:mon|le) paiement|lien de paiement|j['’]ai effectu[ée] le paiement)(?:\s+#[a-f0-9]{6}(?:[a-f0-9]{18})?)?[.!\s]*$/iu.test(userMessage.trim()) && await this.conversationService.getStatus(shopId, senderId) === 'ai_handling') {
       const paymentReply = await this.merchantPapi.checkCustomer(shopId, senderId, userMessage);
       if (paymentReply) {
         await this.conversationService.appendMessage(shopId, senderId, 'user', userMessage);
@@ -377,6 +377,8 @@ export class AiService {
         }
       }
 
+      // The payment reply is deterministic; never lose it to another model request after the order is saved.
+      if (orderCreated) break;
       const modelTurnContent: Content = response.candidates?.[0]?.content ?? {
         role: 'model',
         parts: response.functionCalls.map((fc) => ({ functionCall: fc })),
@@ -384,7 +386,7 @@ export class AiService {
       contents.push(modelTurnContent, { role: 'user', parts: toolResponseParts });
       // Keep tools available for successive search -> quote -> response steps.
       // The last round forces a textual response, without additional side effects.
-      response = round === 4 || orderCreated
+      response = round === 4
         ? await this.ai.models.generateContent({
             model: 'gemini-3.5-flash-lite', contents,
             config: { systemInstruction, temperature: 0.2 },
