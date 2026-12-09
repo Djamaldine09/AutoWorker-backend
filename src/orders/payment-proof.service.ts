@@ -142,17 +142,17 @@ export class PaymentProofService {
   async receive(input: ProofInput): Promise<string> {
     const { shopId, senderId } = input;
     if (input.messageId && await this.orders.exists({ shopId, customerSenderId: senderId, paymentProofMessageId: input.messageId })) return '';
-    const pending = await this.orders.find({ shopId, customerSenderId: senderId, status: 'pending', paymentStatus: { $ne: 'verified' } }).sort({ createdAt: -1 }).limit(51).exec();
+    const pending = await this.orders.find({ shopId, customerSenderId: senderId, status: 'pending', paymentStatus: { $ne: 'verified' as const } }).sort({ createdAt: -1 }).limit(51).exec();
     if (!pending.length) return 'Je ne trouve pas de commande en attente de paiement pour ce contact. Si votre paiement a déjà été confirmé, inutile de renvoyer la capture.';
     const ref = input.caption?.match(/#([a-f0-9]{24}|[a-f0-9]{6})\b/i)?.[1]?.toLowerCase();
     const candidates = ref ? pending.filter(order => String(order._id).endsWith(ref)) : pending;
     if (candidates.length !== 1) return 'Plusieurs commandes sont en attente. Renvoyez la capture avec la référence de la commande (par exemple #' + String(pending[0]._id).slice(-6).toUpperCase() + ') pour éviter toute erreur.';
     const order = candidates[0];
     const lock = randomUUID();
-    const filter = { _id: order._id, shopId, customerSenderId: senderId, status: 'pending' as const, paymentStatus: { $ne: 'verified' }, $or: [{ paymentProcessingId: { $exists: false } }, { paymentProcessingAt: { $lt: new Date(Date.now() - 5 * 60 * 1000) } }] };
+    const filter = { _id: order._id, shopId, customerSenderId: senderId, status: 'pending' as const, paymentStatus: { $ne: 'verified' as const }, $or: [{ paymentProcessingId: { $exists: false } }, { paymentProcessingAt: { $lt: new Date(Date.now() - 5 * 60 * 1000) } }] };
     const claimed = await this.orders.findOneAndUpdate(filter, { $set: { paymentProcessingId: lock, paymentProcessingAt: new Date() } }, { returnDocument: 'after' }).exec();
     if (!claimed) return '';
-    const guard = { _id: order._id, shopId, status: 'pending' as const, paymentStatus: { $ne: 'verified' }, paymentProcessingId: lock };
+    const guard = { _id: order._id, shopId, status: 'pending' as const, paymentStatus: { $ne: 'verified' as const }, paymentProcessingId: lock };
     const orderRef = '#' + String(order._id).slice(-6).toUpperCase();
     try {
       const image = await this.download(input.imageUrl);
