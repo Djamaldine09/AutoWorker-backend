@@ -80,6 +80,9 @@ export class DeliveryZone {
 
   @Prop({ type: String, default: null, trim: true })
   postalCode?: string | null;
+
+  @Prop({ type: Boolean })
+  postalRestriction?: boolean;
 }
 
 export const DeliveryZoneSchema = SchemaFactory.createForClass(DeliveryZone);
