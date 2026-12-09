@@ -166,11 +166,19 @@ export class MerchantPapiService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async checkCustomer(shopId: string, senderId: string): Promise<string | null> {
-    const orders = await this.orders.find({ shopId, customerSenderId: senderId, status: 'pending', papiOrderReference: { $exists: true } }).select(privateFields).limit(2).exec();
-    if (orders.length > 1) return 'Plusieurs commandes Papi sont en attente. Contactez la boutique en précisant la référence de votre commande.';
-    if (!orders.length) return null;
+  async checkCustomer(shopId: string, senderId: string, caption?: string): Promise<string | null> {
+    const pending = await this.orders.find({ shopId, customerSenderId: senderId, status: 'pending' }).select(privateFields).sort({ _id: -1 }).limit(51).exec();
+    if (!pending.length) {
+      const paid = await this.orders.findOne({ shopId, customerSenderId: senderId, paymentStatus: 'verified', papiOrderReference: { $exists: true } }).sort({ _id: -1 }).exec();
+      if (!paid) return null;
+      return 'Votre dernière commande Papi #' + String(paid._id).slice(-6).toUpperCase() + ' a bien été payée et vérifiée.';
+    }
+    if (!pending.some(order => order.papiOrderReference)) return null;
+    const ref = caption?.match(/#([a-f0-9]{24}|[a-f0-9]{6})\b/i)?.[1]?.toLowerCase();
+    const orders = ref ? pending.filter(order => String(order._id).endsWith(ref)) : pending;
+    if (orders.length !== 1) return 'Plusieurs commandes sont en attente. Précisez la référence de votre commande.';
     const order = orders[0];
+    if (!order.papiOrderReference) return null;
     if (!order.papiOrderApiKey || !order.papiOrderReference) return null;
     try {
       const link = await this.request(this.crypto.decrypt(order.papiOrderApiKey), 'GET', order.papiOrderReference);
