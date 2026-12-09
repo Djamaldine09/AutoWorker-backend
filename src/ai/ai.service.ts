@@ -137,7 +137,7 @@ export class AiService {
 
     // Explicit address updates in the newest message override older conversation context.
     // Never interpret an address confirmation as confirmation of the entire order.
-    const addressUpdate = userMessage.trim().match(/(?:\b(?:mon|nouvelle)\s+adresse\s*(?:de livraison)?\s*(?:est|sera|:)\s*|\b(?:livraison|livrer)\s+(?:à|a|au|dans)\s+|^(?:oui[,\s]+)?(?:à|a|au)\s+)([^\n!?]+)$/iu)?.[1]?.trim();
+    const addressUpdate = userMessage.trim().match(/(?:\b(?:mon|nouvelle)\s+adresse\s*(?:de livraison)?\s*(?:est|sera|:)\s*|\badresse\s+de\s+livraison\s*(?:est|sera|:)?\s+|\b(?:livraison|livrer)\s+(?:à|a|au|dans)\s+|^(?:oui[,\s]+)?(?:à|a|au)\s+)([^\n!?]+)$/iu)?.[1]?.trim().replace(/[.,;]+$/, '').trim();
     const systemInstruction = [
       'Tu es un assistant commercial rapide, poli et précis pour une boutique sur les réseaux sociaux.',
       'Réponds en texte brut adapté à Messenger et Instagram. N’utilise jamais de Markdown, de gras avec des astérisques, de titres avec #, ni de listes avec *. Pour les listes, utilise des tirets simples ou des lignes séparées.',
