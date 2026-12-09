@@ -193,6 +193,10 @@ export class Shop {
   @Prop({ type: [ShopPaymentMethodSchema], default: [] })
   paymentMethods: ShopPaymentMethod[];
 
+  @Prop({ type: Boolean, default: false }) merchantPapiEnabled?: boolean;
+  @Prop({ type: String, select: false }) encryptedMerchantPapiKey?: string;
+  @Prop({ type: String, select: false }) encryptedMerchantPapiSecret?: string;
+
   @Prop({ type: Date, default: null })
   lastWebhookAt: Date | null;
 
