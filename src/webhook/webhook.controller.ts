@@ -141,6 +141,8 @@ export class WebhookController {
             senderId,
             userMessage: text ?? '',
             channel: 'direct_message',
+            paymentChannel: eventPlatform,
+            paymentPageId: pageId,
           });
           if (reply.trim()) {
             await this.sendDirectMessage(senderId, reply, accessToken, payload.object === 'instagram' ? pageId : undefined);
