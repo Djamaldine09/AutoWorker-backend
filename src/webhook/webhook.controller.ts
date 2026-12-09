@@ -23,6 +23,7 @@ import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
 import { MetaImportService } from '../meta-import/meta-import.service';
 import { CommentsService } from '../comments/comments.service';
+import { MetaDirectMessageDedupService } from './meta-direct-message-dedup.service';
 
 interface MetaWebhookPayload {
   object?: string;
@@ -60,6 +61,7 @@ export class WebhookController {
     private readonly platformService: PlatformService,
     private readonly metaImportService: MetaImportService,
     private readonly commentsService: CommentsService,
+    private readonly dmDedup: MetaDirectMessageDedupService,
   ) {}
 
   @Get()
@@ -131,11 +133,24 @@ export class WebhookController {
         const image = event.message?.attachments?.find(attachment => attachment.type === 'image' && typeof attachment.payload?.url === 'string');
         const imageUrl = image?.payload?.url;
         if (!senderId || senderId === pageId || (!text && !imageUrl) || isEcho) continue;
+        const mid = event.message?.mid;
+        if (typeof mid !== 'string' || !mid.trim()) {
+          this.logger.warn(`DM Meta ignoré : identifiant de message absent (${eventPlatform}).`);
+          continue;
+        }
+        // Claim before touching conversation history, AI, orders or Graph API.
+        // A database failure propagates so Meta can retry the webhook.
+        const receiptId = await this.dmDedup.claim(eventPlatform, pageId, mid);
+        if (!receiptId) {
+          this.logger.debug(`DM Meta déjà reçu : ${eventPlatform}.`);
+          continue;
+        }
+        let receiptState: 'processed' | 'failed' = 'failed';
 
         try {
           const reply = imageUrl ? await this.aiService.handlePaymentImage({
             shopId, senderId, imageUrl, caption: text,
-            messageId: event.message?.mid ? `${eventPlatform}:${pageId}:${event.message.mid}` : undefined,
+            messageId: `${eventPlatform}:${pageId}:${mid}`,
           }) : await this.aiService.generateCustomerReply({
             shopId,
             senderId,
@@ -147,9 +162,19 @@ export class WebhookController {
           if (reply.trim()) {
             await this.sendDirectMessage(senderId, reply, accessToken, payload.object === 'instagram' ? pageId : undefined);
           }
+          receiptState = 'processed';
         } catch (error) {
           processingFailed = true;
           this.logger.error(`Erreur traitement DM (${senderId})`, error);
+        } finally {
+          // Do not replay uncertain AI/order/send side effects after an error.
+          // The receipt stays unique even if the status write itself fails.
+          try {
+            await this.dmDedup.finish(receiptId, receiptState);
+          } catch (error) {
+            processingFailed = true;
+            this.logger.error('Impossible de finaliser le reçu DM Meta', error);
+          }
         }
       }
 
