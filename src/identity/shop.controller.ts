@@ -15,11 +15,13 @@ import type { FacebookPageOption } from './facebook-oauth.service';
 import { PlatformService } from './platform.service';
 import { DeliveryRecognitionService } from './delivery-recognition.service';
 import type { DeliveryZoneInput } from './platform.service';
+import type { ShopPaymentMethod } from './identity.schema';
 
 interface ShopSettingsBody {
   name?: string;
   deliveryZones?: DeliveryZoneInput[];
   paymentInstructions?: string;
+  paymentMethods?: ShopPaymentMethod[];
 }
 
 interface DeliveryRecognitionBody {
