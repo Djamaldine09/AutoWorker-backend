@@ -66,7 +66,7 @@ export class MerchantPapiService implements OnModuleInit, OnModuleDestroy {
       paymentChannel: channel, paymentPageId: pageId, papiNextCheck: new Date(Date.now() + 120000),
     } }).exec();
     const stored = await this.load(String(order._id));
-    if (!stored?.papiOrderReference || !stored.papiOrderApiKey) throw new BadGatewayException('Impossible d’initialiser le paiement.');
+    if (!stored?.papiOrderReference || !stored.papiOrderApiKey || stored.status !== 'pending') throw new BadGatewayException('Impossible d’initialiser le paiement.');
     if (stored.papiOrderLink) return this.crypto.decrypt(stored.papiOrderLink);
     const key = this.crypto.decrypt(stored.papiOrderApiKey);
     const existing = await this.request(key, 'GET', stored.papiOrderReference);
@@ -150,7 +150,7 @@ export class MerchantPapiService implements OnModuleInit, OnModuleDestroy {
       const token = instagram ? connection?.instagramAccessToken : connection?.accessToken;
       const secret = this.config.get<string>('META_APP_SECRET')?.trim();
       const version = this.config.get<string>('META_GRAPH_API_VERSION')?.trim() || 'v21.0';
-      if (!token || !secret || page !== order.paymentPageId || !/^v\d+\.\d+$/.test(version)) throw new Error('Meta account unavailable');
+      if (!token || !secret || !page || page !== order.paymentPageId || !/^v\d+\.\d+$/.test(version)) throw new Error('Meta account unavailable');
       const message = 'Merci ! Votre paiement de ' + new Intl.NumberFormat('fr-FR').format(order.totalAmount) + ' Ar a été vérifié auprès de Papi. Votre commande #' + String(order._id).slice(-6).toUpperCase() + ' est confirmée et va être préparée.';
       const url = new URL('https://graph.facebook.com/' + version + '/' + (instagram ? encodeURIComponent(page) : 'me') + '/messages');
       url.searchParams.set('appsecret_proof', createHmac('sha256', secret).update(token).digest('hex'));
@@ -168,17 +168,23 @@ export class MerchantPapiService implements OnModuleInit, OnModuleDestroy {
 
   async checkCustomer(shopId: string, senderId: string): Promise<string | null> {
     const orders = await this.orders.find({ shopId, customerSenderId: senderId, status: 'pending', papiOrderReference: { $exists: true } }).select(privateFields).limit(2).exec();
-    if (orders.length !== 1) return null;
+    if (orders.length > 1) return 'Plusieurs commandes Papi sont en attente. Contactez la boutique en précisant la référence de votre commande.';
+    if (!orders.length) return null;
     const order = orders[0];
     if (!order.papiOrderApiKey || !order.papiOrderReference) return null;
     try {
       const link = await this.request(this.crypto.decrypt(order.papiOrderApiKey), 'GET', order.papiOrderReference);
       if (link) await this.reconcile(order, link);
+      if (!link || (link.linkStatus === 'ACTIVE' && !order.papiOrderLink)) {
+        const recovered = await this.checkout(order, order.paymentChannel, order.paymentPageId);
+        if (recovered) return 'Voici le lien sécurisé de votre commande : ' + recovered;
+      }
       const current = await this.load(String(order._id));
       if (current?.paymentStatus === 'verified') {
-        await this.notify(current);
         return 'Votre paiement Papi a bien été vérifié et votre commande est confirmée.';
       }
+      if (link?.linkStatus === 'PAID') return 'Ce paiement ne peut pas être confirmé automatiquement. Contactez la boutique et ne payez pas à nouveau.';
+      if (['EXPIRED', 'DISABLED'].includes(link?.linkStatus ?? '')) return 'Le lien de paiement est expiré ou désactivé. Contactez la boutique et ne payez pas une seconde fois sans vérification.';
       return 'Votre commande reste en attente du règlement réel sur Papi. ' + (order.papiOrderLink ? 'Lien de paiement : ' + this.crypto.decrypt(order.papiOrderLink) : 'Contactez la boutique pour obtenir le lien de paiement.');
     } catch { return 'La vérification Papi est momentanément indisponible. Ne payez pas une seconde fois. Réessayez ou contactez la boutique.'; }
   }
@@ -193,8 +199,9 @@ export class MerchantPapiService implements OnModuleInit, OnModuleDestroy {
         if (!order.papiOrderApiKey || !order.papiOrderReference) return;
         const link = await this.request(this.crypto.decrypt(order.papiOrderApiKey), 'GET', order.papiOrderReference);
         if (link) await this.reconcile(order, link);
+        else if (Date.now() - order._id.getTimestamp().getTime() > 24 * 60 * 60 * 1000) await this.orders.updateOne({ _id: order._id, status: 'pending' }, { $unset: { papiNextCheck: 1 }, $set: { paymentReviewReason: 'Lien Papi introuvable : vérification boutique nécessaire.' } }).exec();
       }));
-      const notifications = await this.orders.find({ paymentStatus: 'verified', papiOrderReference: { $exists: true }, papiNotificationSentAt: { $exists: false },
+      const notifications = await this.orders.find({ paymentStatus: 'verified', paymentVerifiedAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }, papiOrderReference: { $exists: true }, papiNotificationSentAt: { $exists: false },
         $or: [{ papiNotificationClaimedAt: { $exists: false } }, { papiNotificationClaimedAt: { $lt: new Date(Date.now() - 300000) } }] }).limit(10).exec();
       await Promise.allSettled(notifications.map(order => this.notify(order)));
     } catch { this.logger.warn('Papi reconciliation job unavailable'); }
