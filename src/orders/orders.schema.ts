@@ -76,9 +76,22 @@ export class Order {
   @Prop({ type: Date, select: false }) paymentProcessingAt?: Date;
   @Prop({ type: String, select: false }) paymentVerifiedKey?: string;
   @Prop({ type: String, select: false }) paymentReferenceKey?: string;
+  @Prop({ type: String }) papiOrderReference?: string;
+  @Prop({ type: String, select: false }) papiOrderApiKey?: string;
+  @Prop({ type: String, select: false }) papiOrderSecret?: string;
+  @Prop({ type: String, select: false }) papiOrderToken?: string;
+  @Prop({ type: String, select: false }) papiOrderLink?: string;
+  @Prop({ type: String, enum: ['facebook', 'instagram'] }) paymentChannel?: 'facebook' | 'instagram';
+  @Prop({ type: String }) paymentPageId?: string;
+  @Prop({ type: Date }) papiNextCheck?: Date;
+  @Prop({ type: Date }) papiNotificationSentAt?: Date;
+  @Prop({ type: Date }) papiNotificationClaimedAt?: Date;
+  @Prop({ type: String }) papiLinkStatus?: string;
 }
 
 export const OrderSchema = SchemaFactory.createForClass(Order);
 OrderSchema.index({ paymentVerifiedKey: 1 }, { unique: true, partialFilterExpression: { paymentVerifiedKey: { $type: 'string' } } });
 OrderSchema.index({ paymentReferenceKey: 1 }, { unique: true, partialFilterExpression: { paymentReferenceKey: { $type: 'string' } } });
 OrderSchema.index({ shopId: 1, customerSenderId: 1, status: 1 });
+OrderSchema.index({ papiOrderReference: 1 }, { unique: true, sparse: true });
+OrderSchema.index({ papiNextCheck: 1 });
