@@ -219,6 +219,9 @@ export class OrderService {
     orderId: string,
     status: OrderStatus,
   ): Promise<OrderDocument> {
+    // Do not cancel an outstanding payable Papi link or reopen a settled order.
+    const current = await this.orderModel.findOne({ _id: orderId, shopId }).exec();
+    if (current?.papiOrderReference && ((status === 'cancelled' && !['EXPIRED', 'DISABLED'].includes(current.papiLinkStatus ?? '')) || (status === 'pending' && current.paymentStatus === 'verified'))) throw new BadRequestException('Vérifiez ou désactivez d’abord le lien de paiement Papi.');
     const paymentGuard = status === 'confirmed' || status === 'delivered'
       ? { $or: [{ paymentStatus: { $exists: false } }, { paymentStatus: 'verified' as const }] }
       : {};
