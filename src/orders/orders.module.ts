@@ -5,6 +5,7 @@ import { Product, ProductSchema } from '../products/product.schema';
 import { OrdersController } from './orders.controller';
 import { Order, OrderSchema } from './orders.schema';
 import { OrderService } from './orders.service';
+import { PaymentProofService } from './payment-proof.service';
 
 @Module({
   imports: [
@@ -15,7 +16,7 @@ import { OrderService } from './orders.service';
     ]),
   ],
   controllers: [OrdersController],
-  providers: [OrderService],
-  exports: [OrderService],
+  providers: [OrderService, PaymentProofService],
+  exports: [OrderService, PaymentProofService],
 })
 export class OrdersModule {}
