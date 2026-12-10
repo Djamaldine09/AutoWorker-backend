@@ -47,6 +47,10 @@ export class CrmController {
       throw new BadRequestException('Filtres CRM invalides.');
     }
     const paid = { $and: [{ $eq: ['$paymentStatus', 'verified'] }, { $ne: ['$status', 'cancelled'] }] };
+    const filters: PipelineStage.Match[] = [
+      ...(segment ? [{ $match: { segment } }] : []),
+      ...(q?.trim() ? [{ $match: { $or: [{ name: { $regex: q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\    const pipeline: PipelineStage[] = ['), $options: 'i' } }, { _id: { $regex: q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\    const pipeline: PipelineStage[] = ['), $options: 'i' } }] } }] : []),
+    ];
     const pipeline: PipelineStage[] = [
       { $match: { shopId, customerSenderId: { $type: 'string', $ne: '' } } },
       { $sort: { createdAt: -1 } },
@@ -67,19 +71,14 @@ export class CrmController {
       { $set: { segment: { $switch: { branches: [{ case: { $gte: ['$paidCount', 2] }, then: 'loyal' }, { case: { $eq: ['$paidCount', 1] }, then: 'new' }], default: 'prospect' } } } },
       { $facet: {
         stats: [{ $group: { _id: '$segment', count: { $sum: 1 } } }],
-        results: [
-          ...(segment ? [{ $match: { segment } }] : []),
-          ...(q?.trim() ? [{ $match: { $or: [{ name: { $regex: q.trim().replace(/[.*+?^$${}()|[\]\\]/g, '\\$&'), $options: 'i' } }, { _id: { $regex: q.trim().replace(/[.*+?^$${}()|[\]\\]/g, '\\$&'), $options: 'i' } }] } }] : []),
-          { $sort: { lastActivity: -1 as const, _id: 1 as const } },
-          { $facet: { items: [{ $skip: (page - 1) * 20 }, { $limit: 20 }], total: [{ $count: 'count' }] } },
-        ],
+        items: [...filters, { $sort: { lastActivity: -1, _id: 1 } }, { $skip: (page - 1) * 20 }, { $limit: 20 }],
+        total: [...filters, { $count: 'count' }],
       } },
     ];
     const [result] = await this.orders.aggregate(pipeline).allowDiskUse(true).exec();
-    const rows = result?.results?.[0];
-    const items = rows?.items ?? [];
+    const items = result?.items ?? [];
     const metadata = await this.profiles.find({ shopId, senderId: { $in: items.map((item: { _id: string }) => item._id) } }).select('senderId tags').lean().exec();
-    return { page, total: rows?.total?.[0]?.count ?? 0, stats: result?.stats ?? [], items: items.map((item: { _id: string }) => ({ ...item, tags: metadata.find(profile => profile.senderId === item._id)?.tags ?? [] })) };
+    return { page, total: result?.total?.[0]?.count ?? 0, stats: result?.stats ?? [], items: items.map((item: { _id: string }) => ({ ...item, tags: metadata.find(profile => profile.senderId === item._id)?.tags ?? [] })) };
   }
 
   @Get(':senderId')
