@@ -43,6 +43,12 @@ export class AuthController {
   }
 
   @Public()
+  @Post('facebook')
+  facebook(@Body() body: { accessToken?: string; email?: string; password?: string }) {
+    return this.authService.loginWithFacebook(body);
+  }
+
+  @Public()
   @Post('register')
   register(@Body() body: RegisterBody) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
