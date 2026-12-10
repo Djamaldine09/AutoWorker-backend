@@ -5,12 +5,14 @@ import {
   Logger,
   OnModuleInit,
   UnauthorizedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
+import axios from 'axios';
 import type { Model } from 'mongoose';
 import {
   Invitation,
@@ -117,6 +119,62 @@ export class AuthService implements OnModuleInit {
     });
 
     return { accessToken, user: safeUser };
+  }
+
+  async loginWithFacebook(input: { accessToken?: string; email?: string; password?: string }): Promise<LoginResult> {
+    if (typeof input?.accessToken !== 'string' || input.accessToken.length < 20 || input.accessToken.length > 4096) {
+      throw new UnauthorizedException('Autorisation Facebook invalide.');
+    }
+    const appId = this.configService.get<string>('META_APP_ID')?.trim();
+    const secret = this.configService.get<string>('META_APP_SECRET')?.trim();
+    const version = this.configService.get<string>('META_GRAPH_API_VERSION')?.trim() || 'v21.0';
+    if (!appId || !secret || !/^v\d+\.\d+$/.test(version)) {
+      throw new ServiceUnavailableException('Connexion Facebook non configurée.');
+    }
+    let facebookId: string;
+    try {
+      const { data: result } = await axios.get<{ data?: { app_id?: string; user_id?: string; is_valid?: boolean; type?: string; expires_at?: number; data_access_expires_at?: number } }>(
+        'https://graph.facebook.com/' + version + '/debug_token',
+        { params: { input_token: input.accessToken, access_token: appId + '|' + secret }, timeout: 15000 },
+      );
+      const token = result.data;
+      const now = Math.floor(Date.now() / 1000);
+      if (!token || token.is_valid !== true || token.app_id !== appId || token.type !== 'USER' ||
+          typeof token.user_id !== 'string' || !/^\d+$/.test(token.user_id) ||
+          (token.expires_at !== undefined && token.expires_at !== 0 && token.expires_at <= now) ||
+          (token.data_access_expires_at !== undefined && token.data_access_expires_at !== 0 && token.data_access_expires_at <= now)) {
+        throw new Error('Invalid token');
+      }
+      facebookId = token.user_id;
+    } catch {
+      throw new UnauthorizedException('Facebook n’a pas confirmé cette autorisation. Réessayez.');
+    }
+    let user = await this.userModel.findOne({ facebookLoginId: facebookId }).exec();
+    if (!user) {
+      if (typeof input.email !== 'string' || typeof input.password !== 'string') {
+        throw new ConflictException({ code: 'FACEBOOK_LINK_REQUIRED', message: 'Associez votre compte AutoWorker avec votre e-mail et votre mot de passe.' });
+      }
+      const authenticated = await this.login(input.email, input.password);
+      if (authenticated.user.role === 'super_admin') {
+        throw new UnauthorizedException('Le super administrateur doit utiliser son mot de passe.');
+      }
+      try {
+        user = await this.userModel.findOneAndUpdate(
+          { _id: authenticated.user.id, active: true, role: { $ne: 'super_admin' }, $or: [{ facebookLoginId: { $exists: false } }, { facebookLoginId: facebookId }] },
+          { $set: { facebookLoginId: facebookId } },
+          { new: true },
+        ).exec();
+      } catch (error) {
+        if (isDuplicateKeyError(error)) throw new ConflictException('Ce compte Facebook est déjà associé.');
+        throw error;
+      }
+      if (!user) throw new ConflictException('Ce compte AutoWorker est déjà associé à un autre compte Facebook.');
+    }
+    if (!user.active || user.role === 'super_admin') {
+      throw new UnauthorizedException('Ce compte ne peut pas utiliser Facebook Login.');
+    }
+    const safeUser = await this.toAuthenticatedUser(user);
+    return { accessToken: await this.jwtService.signAsync({ sub: String(user._id) }), user: safeUser };
   }
 
   async register(input: {
