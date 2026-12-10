@@ -252,6 +252,21 @@ export class PlatformService {
     };
   }
 
+  async updateAssistantSettings(shopId: string, input: { name?: unknown; tone?: unknown; language?: unknown; rules?: unknown }) {
+    if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 60 ||
+        !['professional', 'friendly', 'formal', 'concise'].some(value => value === input.tone) ||
+        !['auto', 'fr', 'mg', 'en'].some(value => value === input.language) ||
+        typeof input.rules !== 'string' || input.rules.length > 3000) {
+      throw new BadRequestException('Paramètres de l’assistant invalides.');
+    }
+    const shop = await this.shopModel.findByIdAndUpdate(shopId, { $set: {
+      assistantName: input.name.trim(), assistantTone: input.tone,
+      assistantLanguage: input.language, assistantRules: input.rules.trim(),
+    } }, { new: true, runValidators: true }).exec();
+    if (!shop) throw new NotFoundException('Boutique introuvable.');
+    return { name: shop.assistantName, tone: shop.assistantTone, language: shop.assistantLanguage, rules: shop.assistantRules };
+  }
+
   async getShopSettings(shopId: string) {
     const shop = await this.shopModel.findById(shopId).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
     if (!shop) throw new NotFoundException('Boutique introuvable.');
@@ -262,6 +277,12 @@ export class PlatformService {
       status: shop.status,
       subscriptionStatus: shop.subscriptionStatus,
       deliveryZones: shop.deliveryZones,
+      assistant: {
+        name: shop.assistantName ?? 'AutoWorker',
+        tone: shop.assistantTone ?? 'professional',
+        language: shop.assistantLanguage ?? 'fr',
+        rules: shop.assistantRules ?? '',
+      },
       paymentInstructions: shop.paymentInstructions,
       paymentMethods: shop.paymentMethods ?? [],
       merchantPapiEnabled: Boolean(shop.merchantPapiEnabled),
