@@ -22,6 +22,7 @@ import {
 import { PlatformService } from './platform.service';
 import { InstagramOAuthController } from './instagram-oauth.controller';
 import { ShopController } from './shop.controller';
+import { CrmController, CrmProfile, CrmProfileSchema } from './crm.controller';
 
 @Module({
   imports: [
@@ -46,9 +47,10 @@ import { ShopController } from './shop.controller';
       { name: Invitation.name, schema: InvitationSchema },
       { name: Order.name, schema: OrderSchema },
       { name: Conversation.name, schema: ConversationSchema },
+      { name: CrmProfile.name, schema: CrmProfileSchema },
     ]),
   ],
-  controllers: [AuthController, AdminController, ShopController, InstagramOAuthController],
+  controllers: [AuthController, AdminController, ShopController, InstagramOAuthController, CrmController],
   providers: [
     AuthService,
     PlatformService,
