@@ -5,6 +5,7 @@ import {
   Get,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser, Roles } from './auth.decorators';
@@ -79,6 +80,13 @@ export class ShopController {
       throw new BadRequestException('Saisissez une adresse de livraison.');
     }
     return this.deliveryRecognitionService.recognize(requireShopId(user), body.address);
+  }
+
+  @Get('dashboard')
+  getDashboard(@CurrentUser() user: AuthenticatedUser, @Query('days') rawDays?: string) {
+    const days = Number(rawDays ?? 30);
+    if (![7, 30, 90].includes(days)) throw new BadRequestException('Période invalide.');
+    return this.platformService.getShopDashboard(requireShopId(user), days);
   }
 
   @Get('settings')
