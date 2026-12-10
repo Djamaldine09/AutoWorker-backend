@@ -169,8 +169,16 @@ export class WebhookController {
               }
               return { name: name || null, picture };
             });
-          } catch {
-            this.logger.debug('Meta customer profile unavailable; continuing DM processing.');
+          } catch (error) {
+            // Never log tokens, request URLs, raw responses or customer details.
+            if (axios.isAxiosError(error)) {
+              const graphError = error.response?.data?.error;
+              const code = typeof graphError?.code === 'number' ? graphError.code : 'unknown';
+              const subcode = typeof graphError?.error_subcode === 'number' ? graphError.error_subcode : 'unknown';
+              this.logger.warn(`Meta profile unavailable (${eventPlatform}): HTTP ${error.response?.status ?? 'network'}, code ${code}, subcode ${subcode}`);
+            } else {
+              this.logger.warn(`Meta profile enrichment failed (${eventPlatform}); DM processing continues.`);
+            }
           }
           const reply = imageUrl ? await this.aiService.handlePaymentImage({
             shopId, senderId, imageUrl, caption: text,
