@@ -23,6 +23,19 @@ export class Conversation {
   @Prop({ required: true, index: true })
   senderId: string;
 
+  @Prop({ type: String, default: null })
+  customerName?: string | null;
+
+  @Prop({ type: String, default: null })
+  profilePictureUrl?: string | null;
+
+  @Prop({ type: String, enum: ['facebook', 'instagram'] })
+  platform?: 'facebook' | 'instagram';
+
+  @Prop({ type: Date })
+  profileFetchedAt?: Date;
+
+
   @Prop({ type: String, enum: [...CONVERSATION_STATUSES], default: 'ai_handling' })
   status: ConversationStatus;
 
