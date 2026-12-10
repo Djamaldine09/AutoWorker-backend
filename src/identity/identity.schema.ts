@@ -191,6 +191,18 @@ export class Shop {
   @Prop({ type: [DeliveryZoneSchema], default: [] })
   deliveryZones: DeliveryZone[];
 
+  @Prop({ type: String, default: 'AutoWorker', trim: true, maxlength: 60 })
+  assistantName: string;
+
+  @Prop({ type: String, enum: ['professional', 'friendly', 'formal', 'concise'], default: 'professional' })
+  assistantTone: 'professional' | 'friendly' | 'formal' | 'concise';
+
+  @Prop({ type: String, enum: ['auto', 'fr', 'mg', 'en'], default: 'fr' })
+  assistantLanguage: 'auto' | 'fr' | 'mg' | 'en';
+
+  @Prop({ type: String, default: '', maxlength: 3000 })
+  assistantRules: string;
+
   @Prop({ default: '' })
   paymentInstructions: string;
 
