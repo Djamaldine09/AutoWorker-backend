@@ -89,6 +89,11 @@ export class ShopController {
     return this.platformService.getShopDashboard(requireShopId(user), days);
   }
 
+  @Patch('assistant')
+  updateAssistant(@CurrentUser() user: AuthenticatedUser, @Body() body: { name?: unknown; tone?: unknown; language?: unknown; rules?: unknown }) {
+    return this.platformService.updateAssistantSettings(requireShopId(user), body);
+  }
+
   @Get('settings')
   getSettings(@CurrentUser() user: AuthenticatedUser) {
     return this.platformService.getShopSettings(requireShopId(user));
