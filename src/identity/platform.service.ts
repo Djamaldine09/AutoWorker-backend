@@ -219,6 +219,39 @@ export class PlatformService {
     };
   }
 
+  async getShopDashboard(shopId: string, days: number) {
+    const end = new Date();
+    const start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() - days + 1));
+    const dateRange = { $gte: start, $lte: end };
+    const [orders, paid, messages, statuses, recent] = await Promise.all([
+      this.orderModel.aggregate<{ _id: { day: string; status: string }; count: number }>([
+        { $match: { shopId, createdAt: dateRange } },
+        { $group: { _id: { day: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'UTC' } }, status: '$status' }, count: { $sum: 1 } } },
+      ]).exec(),
+      this.orderModel.aggregate<{ _id: { day: string; currency: string }; amount: number; count: number }>([
+        { $match: { shopId, paymentStatus: 'verified', status: { $ne: 'cancelled' }, paymentVerifiedAt: dateRange } },
+        { $group: { _id: { day: { $dateToString: { format: '%Y-%m-%d', date: '$paymentVerifiedAt', timezone: 'UTC' } }, currency: { $ifNull: ['$currency', 'EUR'] } }, amount: { $sum: '$totalAmount' }, count: { $sum: 1 } } },
+      ]).exec(),
+      this.conversationModel.aggregate<{ _id: string; count: number }>([
+        { $match: { shopId, 'messages.timestamp': dateRange } },
+        { $unwind: '$messages' },
+        { $match: { 'messages.timestamp': dateRange } },
+        { $group: { _id: '$messages.role', count: { $sum: 1 } } },
+      ]).exec(),
+      this.conversationModel.aggregate<{ _id: string; count: number }>([
+        { $match: { shopId } },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ]).exec(),
+      this.orderModel.find({ shopId, createdAt: dateRange })
+        .select('_id customerName status paymentStatus totalAmount currency createdAt')
+        .sort({ createdAt: -1 }).limit(6).lean().exec(),
+    ]);
+    return {
+      days, asOf: end.toISOString(), timezone: 'UTC',
+      orders, paid, messages, statuses, recent,
+    };
+  }
+
   async getShopSettings(shopId: string) {
     const shop = await this.shopModel.findById(shopId).select('+encryptedMetaAccessToken +encryptedInstagramAccessToken').exec();
     if (!shop) throw new NotFoundException('Boutique introuvable.');
