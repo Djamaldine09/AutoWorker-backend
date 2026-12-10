@@ -30,6 +30,23 @@ export class ConversationService {
       .exec();
   }
 
+  async refreshCustomerProfile(
+    shopId: string,
+    senderId: string,
+    platform: 'facebook' | 'instagram',
+    fetchProfile: () => Promise<{ name: string | null; picture: string | null }>,
+  ): Promise<void> {
+    const existing = await this.conversationModel.findOne({ shopId, senderId }).select('platform profileFetchedAt').lean().exec();
+    if (existing?.platform && existing.platform !== platform) return;
+    if (existing?.profileFetchedAt && Date.now() - new Date(existing.profileFetchedAt).getTime() < 86400000) return;
+    const profile = await fetchProfile();
+    await this.conversationModel.updateOne(
+      { shopId, senderId, $or: [{ platform }, { platform: { $exists: false } }, { platform: null }] },
+      { $set: { platform, customerName: profile.name, profilePictureUrl: profile.picture, profileFetchedAt: new Date() }, $setOnInsert: { status: 'ai_handling', messages: [] } },
+      { upsert: !existing, timestamps: false },
+    ).exec();
+  }
+
   async getStatus(shopId: string, senderId: string): Promise<ConversationStatus> {
     const conversation = await this.conversationModel
       .findOne({ shopId, senderId })
