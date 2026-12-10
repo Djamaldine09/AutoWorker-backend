@@ -18,6 +18,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import axios from 'axios';
 import type { Request, Response } from 'express';
+import { ConversationService } from '../conversations/conversations.service';
 import { AiService } from '../ai/ai.service';
 import { PlatformService } from '../identity/platform.service';
 import { ProductService } from '../products/products.service';
@@ -62,6 +63,7 @@ export class WebhookController {
     private readonly metaImportService: MetaImportService,
     private readonly commentsService: CommentsService,
     private readonly dmDedup: MetaDirectMessageDedupService,
+    private readonly conversations: ConversationService,
   ) {}
 
   @Get()
@@ -148,6 +150,28 @@ export class WebhookController {
         let receiptState: 'processed' | 'failed' = 'failed';
 
         try {
+          try {
+            await this.conversations.refreshCustomerProfile(shopId, senderId, eventPlatform, async () => {
+              const graph = this.getGraphUrl();
+              const base = eventPlatform === 'instagram' && (await this.platformService.getShopSettings(shopId)).meta.instagramIndependent
+                ? graph.replace('graph.facebook.com', 'graph.instagram.com') : graph;
+              const { data } = await axios.get<{ first_name?: string; last_name?: string; name?: string; username?: string; profile_pic?: string }>(
+                base + '/' + encodeURIComponent(senderId),
+                { params: { fields: eventPlatform === 'instagram' ? 'name,username,profile_pic' : 'first_name,last_name,profile_pic' }, headers: { Authorization: 'Bearer ' + accessToken }, timeout: 3000, maxRedirects: 0 },
+              );
+              const name = (data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || data.username || '').trim().slice(0, 150);
+              let picture: string | null = null;
+              if (typeof data.profile_pic === 'string' && data.profile_pic.length <= 4096) {
+                try {
+                  const url = new URL(data.profile_pic);
+                  if (url.protocol === 'https:' && !url.username && !url.password && /(^|\.)(fbcdn\.net|fbsbx\.com|cdninstagram\.com|facebook\.com|instagram\.com)$/i.test(url.hostname) && !url.searchParams.has('access_token')) picture = url.href;
+                } catch { /* Invalid profile image: keep default avatar. */ }
+              }
+              return { name: name || null, picture };
+            });
+          } catch {
+            this.logger.debug('Meta customer profile unavailable; continuing DM processing.');
+          }
           const reply = imageUrl ? await this.aiService.handlePaymentImage({
             shopId, senderId, imageUrl, caption: text,
             messageId: `${eventPlatform}:${pageId}:${mid}`,
