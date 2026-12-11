@@ -1,0 +1,2 @@
+# Creation Sandbox
+Super admin only. Set META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID to the exact act_ account ID after verifying in Meta's sandbox dashboard. This is operator attestation, not provider proof. META_ADS_LIVE_ENABLED must remain false. Token must have ads_management. Only a PAUSED campaign container is created; no ad sets, creatives, budgets or delivery. No automatic retries. Verify list after uncertain response.

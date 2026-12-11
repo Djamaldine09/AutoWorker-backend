@@ -1,4 +1,4 @@
-import { BadGatewayException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 import axios from 'axios';
@@ -47,7 +47,47 @@ export class SandboxService {
     }
     return { connected: true, mode: 'SANDBOX_READ_ONLY', accountId: account.id,
       currency: account.currency ?? null, accountStatus: account.account_status ?? null,
-      sandboxVerified: false, writesEnabled: false };
+      sandboxVerified: false, writesEnabled: this.config.get<string>('META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID')?.trim() === account.id };
+  }
+
+  async createCampaign(input: unknown) {
+    const body = input as { name?: unknown; accountId?: unknown } | null;
+    const settings = this.settings();
+    if (!body || typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 100 ||
+        body.accountId !== settings.accountId) {
+      throw new BadRequestException('Nom ou compte Sandbox incorrect.');
+    }
+    await this.status();
+    // Only create a paused campaign container. No ad sets, creatives, ads, budget or activation.
+    // The configured account is operator-attested; identity matching alone does not prove Sandbox.
+    const appId = this.config.get<string>('META_APP_ID')?.trim();
+    if (!appId) throw new ServiceUnavailableException('META_APP_ID manquant.');
+    let verified = false;
+    try {
+      const { data } = await axios.get<{ data?: { is_valid?: boolean; app_id?: string; scopes?: string[] } }>(
+        'https://graph.facebook.com/' + settings.version + '/debug_token', {
+          headers: { Authorization: 'Bearer ' + appId + '|' + settings.secret },
+          params: { input_token: settings.token }, timeout: 12000, maxRedirects: 0,
+        });
+      verified = data.data?.is_valid === true && data.data.app_id === appId &&
+        data.data.scopes?.includes('ads_management') === true;
+    } catch {
+      throw new BadGatewayException('Impossible de vérifier le token Sandbox.');
+    }
+    if (!verified) throw new BadRequestException('Le token Sandbox doit appartenir à AutoWorker et autoriser ads_management.');
+    if (this.config.get<string>('META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID')?.trim() !== settings.accountId) {
+      throw new ServiceUnavailableException('Confirmez le compte Sandbox dans Meta puis configurez META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID avec son identifiant act_.');
+    }
+    try {
+      const { data } = await axios.post<{ id?: string }>(
+        'https://graph.facebook.com/' + settings.version + '/' + settings.accountId + '/campaigns',
+        { name: '[AutoWorker TEST] ' + body.name.trim(), objective: 'OUTCOME_AWARENESS', status: 'PAUSED', buying_type: 'AUCTION', special_ad_categories: [] },
+        { headers: { Authorization: 'Bearer ' + settings.token }, params: { appsecret_proof: createHmac('sha256', settings.secret).update(settings.token).digest('hex') }, timeout: 12000, maxRedirects: 0 });
+      if (!data.id || !/^\d+$/.test(data.id)) throw new Error('Missing campaign id');
+      return { id: data.id, requestedStatus: 'PAUSED', accountId: settings.accountId, deliveryEnabled: false };
+    } catch {
+      throw new BadGatewayException('Création non confirmée. Consultez la liste des campagnes avant de réessayer.');
+    }
   }
 
   async campaigns() {
