@@ -67,7 +67,8 @@ export class MarketingService {
     }
     const appId = this.config.get<string>('META_APP_ID')?.trim();
     const secret = this.config.get<string>('META_APP_SECRET')?.trim();
-    const version = this.config.get<string>('META_ADS_GRAPH_API_VERSION')?.trim();
+    const version = this.config.get<string>('META_ADS_GRAPH_API_VERSION')?.trim() ||
+      this.config.get<string>('META_GRAPH_API_VERSION')?.trim();
     if (!appId || !secret || !version || !/^v\d+\.\d+$/.test(version)) {
       throw new ServiceUnavailableException('Configuration Marketing API incomplète.');
     }
