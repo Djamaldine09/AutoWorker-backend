@@ -10,6 +10,7 @@ import { WebhookModule } from './webhook/webhook.module';
 import { AiModule } from './ai/ai.module';
 import { IdentityModule } from './identity/identity.module';
 import { BillingModule } from './billing/billing.module';
+import { MarketingModule } from './marketing/marketing.module';
 import { MetaImportModule } from './meta-import/meta-import.module';
 
 @Module({
@@ -28,6 +29,7 @@ import { MetaImportModule } from './meta-import/meta-import.module';
     IdentityModule,
     BillingModule,
     MetaImportModule,
+    MarketingModule,
     WebhookModule,
     AiModule,
   ],

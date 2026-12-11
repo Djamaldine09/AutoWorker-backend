@@ -1,0 +1,20 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+
+@Schema({ timestamps: true })
+export class MarketingDraft {
+  @Prop({ required: true, index: true }) shopId: string;
+  @Prop({ required: true, maxlength: 120 }) name: string;
+  @Prop({ required: true, enum: ['awareness', 'messages'] }) objective: string;
+  @Prop({ required: true, maxlength: 120 }) city: string;
+  @Prop({ type: [String], required: true, enum: ['facebook', 'instagram'] }) platforms: string[];
+  @Prop({ required: true, min: 1, max: 100000000 }) dailyBudget: number;
+  @Prop({ required: true, min: 1, max: 90 }) duration: number;
+  @Prop({ required: true, min: 1 }) totalBudget: number;
+  @Prop({ required: true, enum: ['MGA'], default: 'MGA' }) currency: string;
+  @Prop({ required: true, enum: ['SIMULATION'], default: 'SIMULATION' }) mode: string;
+  @Prop({ required: true, enum: ['DRAFT'], default: 'DRAFT' }) status: string;
+  @Prop({ required: true, enum: [0], default: 0 }) actualSpend: number;
+  createdAt: Date;
+}
+export const MarketingDraftSchema = SchemaFactory.createForClass(MarketingDraft);
+MarketingDraftSchema.index({ shopId: 1, createdAt: -1 });
