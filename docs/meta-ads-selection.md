@@ -1,0 +1,2 @@
+# Sélection et conversion
+Les brouillons peuvent enregistrer un compte actif vérifié avec un jeton utilisateur temporaire, un produit et une publication de la boutique, et un taux MGA/EUR saisi manuellement. La conversion indicative en centimes est calculée côté serveur et arrondie vers le bas. Aucune cotation en temps réel ni conversion bancaire. Aucun appel d’écriture Meta. La création Sandbox reste verrouillée tant que le type du compte ne peut pas être confirmé par une source Meta fiable. Ne pas utiliser un compte actif comme preuve Sandbox.

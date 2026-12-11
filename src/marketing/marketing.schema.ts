@@ -14,6 +14,12 @@ export class MarketingDraft {
   @Prop({ required: true, enum: ['SIMULATION'], default: 'SIMULATION' }) mode: string;
   @Prop({ required: true, enum: ['DRAFT'], default: 'DRAFT' }) status: string;
   @Prop({ required: true, enum: [0], default: 0 }) actualSpend: number;
+  @Prop({ type: String }) adAccountId?: string;
+  @Prop({ type: String }) adAccountCurrency?: string;
+  @Prop({ type: String }) productId?: string;
+  @Prop({ type: String }) publicationId?: string;
+  @Prop({ type: Number }) mgaPerEur?: number;
+  @Prop({ type: Number }) totalEurCents?: number;
   createdAt: Date;
 }
 export const MarketingDraftSchema = SchemaFactory.createForClass(MarketingDraft);

@@ -5,6 +5,8 @@ import { Model } from 'mongoose';
 import { createHmac } from 'node:crypto';
 import axios from 'axios';
 import { PlatformService } from '../identity/platform.service';
+import { Product } from '../products/product.schema';
+import { MetaPublication } from '../meta-import/meta-publication.schema';
 import { MarketingDraft } from './marketing.schema';
 
 export function validateDraft(input: unknown) {
@@ -34,6 +36,8 @@ export class MarketingService {
     @InjectModel(MarketingDraft.name) private readonly drafts: Model<MarketingDraft>,
     private readonly platform: PlatformService,
     private readonly config: ConfigService,
+    @InjectModel(Product.name) private readonly products: Model<Product>,
+    @InjectModel(MetaPublication.name) private readonly publications: Model<MetaPublication>,
   ) {}
 
   private async activeShop(shopId: string) {
@@ -46,7 +50,35 @@ export class MarketingService {
     const draft = validateDraft(input);
     await this.activeShop(shopId);
     // Simulation only: no Meta campaign, payment or activation endpoint exists.
-    return this.drafts.create({ ...draft, shopId });
+    const body = input as Record<string, unknown>;
+    const extras: Record<string, string | number> = {};
+    for (const key of ['productId', 'publicationId'] as const) {
+      const id = body[key];
+      if (id === undefined || id === '') continue;
+      if (typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id)) throw new BadRequestException('Identifiant de contenu invalide.');
+      if (key === 'productId') {
+        if (!await this.products.exists({ _id: id, shopId })) throw new BadRequestException('Produit introuvable.');
+      } else {
+        const publication = await this.publications.findOne({ _id: id, shopId }).select('platform').lean().exec();
+        if (!publication || !draft.platforms.includes(publication.platform)) throw new BadRequestException('Publication introuvable ou plateforme incompatible.');
+      }
+      extras[key] = id;
+    }
+    if (body.adAccountId !== undefined && body.adAccountId !== '') {
+      if (typeof body.adAccountId !== 'string' || !/^act_\d+$/.test(body.adAccountId)) throw new BadRequestException('Compte publicitaire invalide.');
+      const { accounts } = await this.listAdAccounts(shopId, body.userAccessToken);
+      const account = accounts.find(a => a.id === body.adAccountId && a.accountStatus === 1);
+      if (!account || !account.currency) throw new BadRequestException('Compte publicitaire non accessible ou inactif.');
+      extras.adAccountId = account.id;
+      extras.adAccountCurrency = account.currency;
+    }
+    if (body.mgaPerEur !== undefined && body.mgaPerEur !== '') {
+      const rate = body.mgaPerEur;
+      if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 1 || rate > 1000000) throw new BadRequestException('Taux indicatif MGA/EUR invalide.');
+      extras.mgaPerEur = rate;
+      extras.totalEurCents = Math.floor(draft.totalBudget * 100 / rate);
+    }
+    return this.drafts.create({ ...draft, ...extras, shopId });
   }
 
   async listDrafts(shopId: string) {
