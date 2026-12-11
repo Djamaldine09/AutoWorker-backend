@@ -41,8 +41,20 @@ export class SandboxService {
         timeout: 12000, maxRedirects: 0,
       });
       return data;
-    } catch {
-      throw new BadGatewayException('Lecture Meta impossible. Vérifiez le token, les droits, la version et le compte configuré.');
+    } catch (error: unknown) {
+      // Expose only numeric provider diagnostics, never raw messages, URLs or credentials.
+      const response = axios.isAxiosError(error) ? error.response : undefined;
+      const meta = response?.data?.error;
+      const code = typeof meta?.code === 'number' && Number.isSafeInteger(meta.code) ? meta.code : null;
+      const subcode = typeof meta?.error_subcode === 'number' && Number.isSafeInteger(meta.error_subcode) ? meta.error_subcode : null;
+      const http = typeof response?.status === 'number' ? response.status : null;
+      const hint = code === 190 ? 'Token invalide ou expiré.' :
+        code === 10 || code === 200 ? 'Autorisation ou accès au compte insuffisant.' :
+        code === 100 ? 'Identifiant, accès au compte ou paramètre Graph API à vérifier.' :
+        'Vérifiez le token, les droits, la version et le compte configuré.';
+      throw new BadGatewayException('Lecture Meta impossible. ' + hint +
+        ' (HTTP ' + (http ?? 'indisponible') + ', code Meta ' + (code ?? 'indisponible') +
+        ', sous-code ' + (subcode ?? 'indisponible') + ', opération ' + (path ? 'campagnes' : 'compte') + ').');
     }
   }
 
