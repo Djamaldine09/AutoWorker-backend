@@ -26,6 +26,12 @@ export class SandboxService {
     return { token, accountId: rawId.startsWith('act_') ? rawId : 'act_' + rawId, version, secret };
   }
 
+  private confirmedAccountId(): string | null {
+    const raw = this.config.get<string>('META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID')?.trim();
+    if (!raw || !/^(act_)?\d+$/.test(raw)) return null;
+    return raw.startsWith('act_') ? raw : 'act_' + raw;
+  }
+
   private async read<T>(path: '' | '/campaigns', fields: string) {
     const { token, accountId, version, secret } = this.settings();
     try {
@@ -47,7 +53,7 @@ export class SandboxService {
     }
     return { connected: true, mode: 'SANDBOX_READ_ONLY', accountId: account.id,
       currency: account.currency ?? null, accountStatus: account.account_status ?? null,
-      sandboxVerified: false, writesEnabled: this.config.get<string>('META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID')?.trim() === account.id };
+      sandboxVerified: false, confirmationConfigured: this.confirmedAccountId() !== null, confirmationMatches: this.confirmedAccountId() === account.id, writesEnabled: this.confirmedAccountId() === account.id };
   }
 
   async createCampaign(input: unknown) {
@@ -75,7 +81,7 @@ export class SandboxService {
       throw new BadGatewayException('Impossible de vérifier le token Sandbox.');
     }
     if (!verified) throw new BadRequestException('Le token Sandbox doit appartenir à AutoWorker et autoriser ads_management.');
-    if (this.config.get<string>('META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID')?.trim() !== settings.accountId) {
+    if (this.confirmedAccountId() !== settings.accountId) {
       throw new ServiceUnavailableException('Confirmez le compte Sandbox dans Meta puis configurez META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID avec son identifiant act_.');
     }
     try {
