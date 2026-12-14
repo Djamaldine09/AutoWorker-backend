@@ -6,6 +6,28 @@ import axios from 'axios';
 interface Account { id: string; currency?: string; account_status?: number; }
 interface Campaign { id: string; name?: string; status?: string; objective?: string; }
 
+export function validateSandboxAdSet(input: unknown) {
+  if (!input || typeof input !== 'object') throw new BadRequestException('Ad Set invalide.');
+  const b = input as Record<string, unknown>;
+  const { accountId, campaignId, name, dailyMga, duration, mgaPerEur, country, ageMin, ageMax, platforms } = b;
+  if (typeof accountId !== 'string' || !/^act_\d+$/.test(accountId) ||
+      typeof campaignId !== 'string' || !/^\d+$/.test(campaignId) ||
+      typeof name !== 'string' || !name.trim() || name.trim().length > 100 ||
+      typeof dailyMga !== 'number' || !Number.isSafeInteger(dailyMga) || dailyMga < 1 || dailyMga > 1000000 ||
+      typeof duration !== 'number' || !Number.isSafeInteger(duration) || duration < 1 || duration > 30 ||
+      typeof mgaPerEur !== 'number' || !Number.isFinite(mgaPerEur) || mgaPerEur < 1 || mgaPerEur > 1000000 ||
+      typeof country !== 'string' || !['MG','FR','MU','KM','RE'].includes(country) ||
+      typeof ageMin !== 'number' || typeof ageMax !== 'number' || !Number.isInteger(ageMin) || !Number.isInteger(ageMax) ||
+      ageMin < 18 || ageMax > 65 || ageMin > ageMax || !Array.isArray(platforms) ||
+      platforms.length < 1 || platforms.length > 2 || new Set(platforms).size !== platforms.length ||
+      platforms.some(v => v !== 'facebook' && v !== 'instagram'))
+    throw new BadRequestException('Vérifiez le budget, la durée, le taux, le pays, les âges et les plateformes.');
+  const totalMga = dailyMga * duration;
+  const totalEurCents = Math.floor(totalMga * 100 / mgaPerEur);
+  if (totalEurCents < 1 || totalEurCents > 100000) throw new BadRequestException('Budget test compris entre 0,01 et 1 000 EUR requis.');
+  return {accountId,campaignId,name:name.trim(),dailyMga,duration,mgaPerEur,country,ageMin,ageMax,platforms:platforms as string[],totalMga,totalEurCents};
+}
+
 @Injectable()
 export class SandboxService {
   constructor(private readonly config: ConfigService) {}
@@ -32,7 +54,7 @@ export class SandboxService {
     return raw.startsWith('act_') ? raw : 'act_' + raw;
   }
 
-  private async read<T>(path: '' | '/campaigns', fields: string) {
+  private async read<T>(path: '' | '/campaigns' | '/adsets', fields: string) {
     const { token, accountId, version, secret } = this.settings();
     try {
       const { data } = await axios.get<T>('https://graph.facebook.com/' + version + '/' + accountId + path, {
@@ -54,7 +76,7 @@ export class SandboxService {
         'Vérifiez le token, les droits, la version et le compte configuré.';
       throw new BadGatewayException('Lecture Meta impossible. ' + hint +
         ' (HTTP ' + (http ?? 'indisponible') + ', code Meta ' + (code ?? 'indisponible') +
-        ', sous-code ' + (subcode ?? 'indisponible') + ', opération ' + (path ? 'campagnes' : 'compte') + ').');
+        ', sous-code ' + (subcode ?? 'indisponible') + ', opération ' + (path === '/adsets' ? 'adsets' : path ? 'campagnes' : 'compte') + ').');
     }
   }
 
@@ -68,16 +90,7 @@ export class SandboxService {
       sandboxVerified: false, confirmationConfigured: this.confirmedAccountId() !== null, confirmationMatches: this.confirmedAccountId() === account.id, writesEnabled: this.confirmedAccountId() === account.id };
   }
 
-  async createCampaign(input: unknown) {
-    const body = input as { name?: unknown; accountId?: unknown } | null;
-    const settings = this.settings();
-    if (!body || typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 100 ||
-        body.accountId !== settings.accountId) {
-      throw new BadRequestException('Nom ou compte Sandbox incorrect.');
-    }
-    await this.status();
-    // Only create a paused campaign container. No ad sets, creatives, ads, budget or activation.
-    // The configured account is operator-attested; identity matching alone does not prove Sandbox.
+  private async verifyWriteToken(settings: ReturnType<SandboxService['settings']>) {
     const appId = this.config.get<string>('META_APP_ID')?.trim();
     if (!appId) throw new ServiceUnavailableException('META_APP_ID manquant.');
     let verified = false;
@@ -96,6 +109,19 @@ export class SandboxService {
     if (this.confirmedAccountId() !== settings.accountId) {
       throw new ServiceUnavailableException('Confirmez le compte Sandbox dans Meta puis configurez META_ADS_SANDBOX_CONFIRMED_ACCOUNT_ID avec son identifiant act_.');
     }
+  }
+
+  async createCampaign(input: unknown) {
+    const body = input as { name?: unknown; accountId?: unknown } | null;
+    const settings = this.settings();
+    if (!body || typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 100 ||
+        body.accountId !== settings.accountId) {
+      throw new BadRequestException('Nom ou compte Sandbox incorrect.');
+    }
+    await this.status();
+    // Only create a paused campaign container. No ad sets, creatives, ads, budget or activation.
+    // The configured account is operator-attested; identity matching alone does not prove Sandbox.
+    await this.verifyWriteToken(settings);
     try {
       const { data } = await axios.post<{ id?: string }>(
         'https://graph.facebook.com/' + settings.version + '/' + settings.accountId + '/campaigns',
@@ -111,6 +137,65 @@ export class SandboxService {
         numeric(response?.status) + ', code Meta ' + numeric(meta?.code) + ', sous-code ' +
         numeric(meta?.error_subcode) + ', opération création).');
     }
+  }
+
+  async createAdSet(input: unknown) {
+    const settings = this.settings();
+    const draft = validateSandboxAdSet(input);
+    if (draft.accountId !== settings.accountId || this.confirmedAccountId() !== settings.accountId)
+      throw new BadRequestException('Compte Sandbox non confirmé ou différent.');
+    const account = await this.status();
+    if (account.currency !== 'EUR' || account.accountStatus !== 1)
+      throw new BadRequestException('Un compte Sandbox actif en EUR est requis.');
+    await this.verifyWriteToken(settings);
+    // Read parent directly; never trust client-supplied campaign state or ownership.
+    let parent: { id?: string; account_id?: string; name?: string; status?: string; objective?: string; special_ad_categories?: string[] };
+    const headers = { Authorization: 'Bearer ' + settings.token };
+    const proof = createHmac('sha256', settings.secret).update(settings.token).digest('hex');
+    try {
+      const response = await axios.get<typeof parent>('https://graph.facebook.com/' + settings.version + '/' + draft.campaignId, {
+        headers, params: { fields: 'id,account_id,name,status,objective,special_ad_categories', appsecret_proof: proof },
+        timeout: 12000, maxRedirects: 0,
+      });
+      parent = response.data;
+    } catch { throw new BadGatewayException('Impossible de vérifier la campagne parente.'); }
+    if (parent?.id !== draft.campaignId || parent.account_id !== settings.accountId.slice(4) ||
+        parent.status !== 'PAUSED' || parent.objective !== 'OUTCOME_AWARENESS' ||
+        !parent.name?.startsWith('[AutoWorker TEST] ') || !Array.isArray(parent.special_ad_categories) ||
+        parent.special_ad_categories.length !== 0)
+      throw new BadRequestException('Campagne de test PAUSED, visibilité, sans catégorie spéciale et appartenant au Sandbox requise.');
+    const start = new Date(Date.now() + 3600000);
+    const end = new Date(start.getTime() + draft.duration * 86400000);
+    const payload = {
+      name: '[AutoWorker TEST] ' + draft.name,
+      campaign_id: draft.campaignId,
+      status: 'PAUSED',
+      lifetime_budget: String(draft.totalEurCents),
+      start_time: start.toISOString(), end_time: end.toISOString(),
+      optimization_goal: 'IMPRESSIONS', billing_event: 'IMPRESSIONS',
+      bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+      targeting: { geo_locations: { countries: [draft.country] }, age_min: draft.ageMin, age_max: draft.ageMax,
+        publisher_platforms: draft.platforms, targeting_automation: { advantage_audience: 0 } },
+    };
+    try {
+      const { data } = await axios.post<{ id?: string }>('https://graph.facebook.com/' + settings.version + '/' + settings.accountId + '/adsets',
+        payload, { headers, params: { appsecret_proof: proof }, timeout: 12000, maxRedirects: 0 });
+      if (!data.id || !/^\d+$/.test(data.id)) throw new Error('Missing adset id');
+      return { id: data.id, requestedStatus: 'PAUSED', deliveryEnabled: false, totalMga: draft.totalMga,
+        totalEurCents: draft.totalEurCents, startTime: start.toISOString(), endTime: end.toISOString() };
+    } catch (error: unknown) {
+      const response = axios.isAxiosError(error) ? error.response : undefined;
+      const meta = response?.data?.error;
+      const numeric = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : 'indisponible';
+      throw new BadGatewayException('Création Ad Set non confirmée. Consultez la liste avant de réessayer. (HTTP ' +
+        numeric(response?.status) + ', code Meta ' + numeric(meta?.code) + ', sous-code ' + numeric(meta?.error_subcode) + ').');
+    }
+  }
+
+  async adSets() {
+    await this.status();
+    const data = await this.read<{data?: Array<{id:string; name?:string; status?:string; campaign_id?:string; lifetime_budget?:string}>; paging?:{next?:string}}>('/adsets', 'id,name,status,campaign_id,lifetime_budget');
+    return { adSets: (data.data ?? []).map(a => ({id:a.id,name:a.name??'',status:a.status??null,campaignId:a.campaign_id??null,lifetimeBudget:a.lifetime_budget??null})), hasMore: Boolean(data.paging?.next) };
   }
 
   async campaigns() {

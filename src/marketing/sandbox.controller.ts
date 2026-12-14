@@ -12,6 +12,10 @@ export class SandboxController {
   status() { return this.sandbox.status(); }
   @Post('campaigns')
   create(@Body() body: unknown) { return this.sandbox.createCampaign(body); }
+  @Post('adsets')
+  createAdSet(@Body() body: unknown) { return this.sandbox.createAdSet(body); }
+  @Get('adsets')
+  adSets() { return this.sandbox.adSets(); }
   @Get('campaigns')
   campaigns() { return this.sandbox.campaigns(); }
 }
