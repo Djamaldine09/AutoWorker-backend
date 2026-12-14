@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Patch, Param, UseGuards } from '@nestjs/common';
 import { CurrentUser, Roles } from '../identity/auth.decorators';
 import type { AuthenticatedUser } from '../identity/auth.decorators';
 import { JwtAuthGuard, RolesGuard } from '../identity/auth.guard';
@@ -24,6 +24,15 @@ export class MarketingController {
   create(@CurrentUser() user: AuthenticatedUser, @Body() body: unknown) {
     return this.marketing.createDraft(this.shop(user), body);
   }
+
+  @Get('overview')
+  overview(@CurrentUser() user:AuthenticatedUser){return this.marketing.overview(this.shop(user));}
+
+  @Patch('drafts/:id')
+  edit(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.editDraft(this.shop(user),id,body);}
+
+  @Post('drafts/:id/actions')
+  action(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.changeDraft(this.shop(user),id,body);}
 
   @Post('ad-accounts')
   accounts(@CurrentUser() user: AuthenticatedUser, @Body() body: { userAccessToken?: unknown }) {

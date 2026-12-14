@@ -4,7 +4,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 export class MarketingDraft {
   @Prop({ required: true, index: true }) shopId: string;
   @Prop({ required: true, maxlength: 120 }) name: string;
-  @Prop({ required: true, enum: ['awareness', 'messages'] }) objective: string;
+  @Prop({ required: true, enum: ['awareness', 'messages', 'traffic', 'engagement', 'sales'] }) objective: string;
   @Prop({ required: true, maxlength: 120 }) city: string;
   @Prop({ type: [String], required: true, enum: ['facebook', 'instagram'] }) platforms: string[];
   @Prop({ required: true, min: 1, max: 100000000 }) dailyBudget: number;
@@ -12,8 +12,12 @@ export class MarketingDraft {
   @Prop({ required: true, min: 1 }) totalBudget: number;
   @Prop({ required: true, enum: ['MGA'], default: 'MGA' }) currency: string;
   @Prop({ required: true, enum: ['SIMULATION'], default: 'SIMULATION' }) mode: string;
-  @Prop({ required: true, enum: ['DRAFT'], default: 'DRAFT' }) status: string;
+  @Prop({ required: true, enum: ['DRAFT','PAUSED','ARCHIVED'], default: 'DRAFT' }) status: string;
   @Prop({ required: true, enum: [0], default: 0 }) actualSpend: number;
+  @Prop({type:String,default:'MG'}) country?:string;
+  @Prop({type:Number,default:18}) ageMin?:number;
+  @Prop({type:Number,default:65}) ageMax?:number;
+  @Prop({type:String,default:'',maxlength:2000}) creativeText?:string;
   @Prop({ type: String }) adAccountId?: string;
   @Prop({ type: String }) adAccountCurrency?: string;
   @Prop({ type: String }) productId?: string;
