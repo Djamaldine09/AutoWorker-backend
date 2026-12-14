@@ -103,8 +103,13 @@ export class SandboxService {
         { headers: { Authorization: 'Bearer ' + settings.token }, params: { appsecret_proof: createHmac('sha256', settings.secret).update(settings.token).digest('hex') }, timeout: 12000, maxRedirects: 0 });
       if (!data.id || !/^\d+$/.test(data.id)) throw new Error('Missing campaign id');
       return { id: data.id, requestedStatus: 'PAUSED', accountId: settings.accountId, deliveryEnabled: false };
-    } catch {
-      throw new BadGatewayException('Création non confirmée. Consultez la liste des campagnes avant de réessayer.');
+    } catch (error: unknown) {
+      const response = axios.isAxiosError(error) ? error.response : undefined;
+      const meta = response?.data?.error;
+      const numeric = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : 'indisponible';
+      throw new BadGatewayException('Création non confirmée. Consultez la liste des campagnes avant de réessayer. (HTTP ' +
+        numeric(response?.status) + ', code Meta ' + numeric(meta?.code) + ', sous-code ' +
+        numeric(meta?.error_subcode) + ', opération création).');
     }
   }
 
