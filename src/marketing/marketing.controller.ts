@@ -34,6 +34,14 @@ export class MarketingController {
   @Post('drafts/:id/actions')
   action(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.changeDraft(this.shop(user),id,body);}
 
+  @Get('sandbox')
+  sandbox(@CurrentUser() user:AuthenticatedUser){return this.marketing.sandboxAvailability(this.shop(user));}
+  @Post('drafts/:id/sandbox')
+  advance(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.advanceSandbox(this.shop(user),id,body);}
+  @Post('drafts/:id/insights')
+  insights(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.campaignInsights(this.shop(user),id,body);}
+  @Post('suggest-content')
+  suggest(@CurrentUser() user:AuthenticatedUser,@Body() body:unknown){return this.marketing.suggestContent(this.shop(user),body);}
   @Post('ad-accounts')
   accounts(@CurrentUser() user: AuthenticatedUser, @Body() body: { userAccessToken?: unknown }) {
     return this.marketing.listAdAccounts(this.shop(user), body?.userAccessToken);

@@ -24,6 +24,12 @@ export class MarketingDraft {
   @Prop({ type: String }) publicationId?: string;
   @Prop({ type: Number }) mgaPerEur?: number;
   @Prop({ type: Number }) totalEurCents?: number;
+  @Prop({type:String,enum:['NONE','PENDING','CAMPAIGN','ADSET','CREATIVE','AD'],default:'NONE'}) sandboxStage?:string;
+  @Prop({type:String}) sandboxPendingStep?:string;
+  @Prop({type:String}) sandboxCampaignId?:string;
+  @Prop({type:String}) sandboxAdSetId?:string;
+  @Prop({type:String}) sandboxCreativeId?:string;
+  @Prop({type:String}) sandboxAdId?:string;
   createdAt: Date;
 }
 export const MarketingDraftSchema = SchemaFactory.createForClass(MarketingDraft);
