@@ -7,10 +7,11 @@ import { MarketingController } from './marketing.controller';
 import { SandboxController } from './sandbox.controller';
 import { SandboxService } from './sandbox.service';
 import { MarketingService } from './marketing.service';
-import { MarketingDraft, MarketingDraftSchema } from './marketing.schema';
+import { Order, OrderSchema } from '../orders/orders.schema';
+import { MarketingDraft, MarketingDraftSchema, MarketingOrderLink, MarketingOrderLinkSchema } from './marketing.schema';
 
 @Module({
-  imports: [IdentityModule, MongooseModule.forFeature([{ name: MarketingDraft.name, schema: MarketingDraftSchema }, { name: Product.name, schema: ProductSchema }, { name: MetaPublication.name, schema: MetaPublicationSchema }])],
+  imports: [IdentityModule, MongooseModule.forFeature([{ name: MarketingDraft.name, schema: MarketingDraftSchema }, {name:MarketingOrderLink.name,schema:MarketingOrderLinkSchema}, {name:Order.name,schema:OrderSchema}, { name: Product.name, schema: ProductSchema }, { name: MetaPublication.name, schema: MetaPublicationSchema }])],
   controllers: [MarketingController, SandboxController],
   providers: [MarketingService, SandboxService],
 })

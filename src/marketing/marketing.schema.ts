@@ -31,6 +31,18 @@ export class MarketingDraft {
   @Prop({type:String}) sandboxCreativeId?:string;
   @Prop({type:String}) sandboxAdId?:string;
   createdAt: Date;
+  updatedAt: Date;
 }
 export const MarketingDraftSchema = SchemaFactory.createForClass(MarketingDraft);
 MarketingDraftSchema.index({ shopId: 1, createdAt: -1 });
+
+// Manual bookkeeping only; never an attribution signal or a modification of the order.
+@Schema({timestamps:true})
+export class MarketingOrderLink {
+  @Prop({required:true,index:true}) shopId:string;
+  @Prop({required:true,index:true}) draftId:string;
+  @Prop({required:true}) orderId:string;
+}
+export const MarketingOrderLinkSchema=SchemaFactory.createForClass(MarketingOrderLink);
+MarketingOrderLinkSchema.index({shopId:1,orderId:1},{unique:true});
+MarketingOrderLinkSchema.index({shopId:1,draftId:1});

@@ -40,6 +40,10 @@ export class MarketingController {
   advance(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.advanceSandbox(this.shop(user),id,body);}
   @Post('drafts/:id/insights')
   insights(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.campaignInsights(this.shop(user),id,body);}
+  @Get('drafts/:id/order-links')
+  orderLinks(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string){return this.marketing.orderAssociations(this.shop(user),id);}
+  @Post('drafts/:id/order-links')
+  changeOrderLink(@CurrentUser() user:AuthenticatedUser,@Param('id') id:string,@Body() body:unknown){return this.marketing.changeOrderAssociation(this.shop(user),id,body);}
   @Post('suggest-content')
   suggest(@CurrentUser() user:AuthenticatedUser,@Body() body:unknown){return this.marketing.suggestContent(this.shop(user),body);}
   @Post('ad-accounts')

@@ -8,7 +8,8 @@ import { GoogleGenAI } from '@google/genai';
 import { PlatformService } from '../identity/platform.service';
 import { Product } from '../products/product.schema';
 import { MetaPublication } from '../meta-import/meta-publication.schema';
-import { MarketingDraft } from './marketing.schema';
+import { MarketingDraft, MarketingOrderLink } from './marketing.schema';
+import { Order } from '../orders/orders.schema';
 
 export function validateDraft(input: unknown) {
   if (!input || typeof input !== 'object') throw new BadRequestException('Campagne invalide.');
@@ -46,6 +47,8 @@ export class MarketingService {
     private readonly config: ConfigService,
     @InjectModel(Product.name) private readonly products: Model<Product>,
     @InjectModel(MetaPublication.name) private readonly publications: Model<MetaPublication>,
+    @InjectModel(Order.name) private readonly orders: Model<Order>,
+    @InjectModel(MarketingOrderLink.name) private readonly orderLinks: Model<MarketingOrderLink>,
   ) {}
 
   private async activeShop(shopId: string) {
@@ -236,7 +239,7 @@ export class MarketingService {
       }
     }
     // Atomic claim before any write; fail closed after uncertain response; never retry automatically.
-    const claim=await this.drafts.findOneAndUpdate({_id:id,shopId,mode:'SIMULATION',status:'PAUSED',...(stage==='NONE'?{$or:[{sandboxStage:'NONE'},{sandboxStage:{$exists:false}}]}:{sandboxStage:stage})},{$set:{sandboxStage:'PENDING',sandboxPendingStep:next}},{new:true}).exec();
+    const claim=await this.drafts.findOneAndUpdate({_id:id,shopId,mode:'SIMULATION',status:'PAUSED',updatedAt:draft.updatedAt,...(stage==='NONE'?{$or:[{sandboxStage:'NONE'},{sandboxStage:{$exists:false}}]}:{sandboxStage:stage})},{$set:{sandboxStage:'PENDING',sandboxPendingStep:next}},{new:true}).exec();
     if(!claim)throw new ConflictException('Campagne modifiée ou opération déjà en cours.');
     try{
       const {data}=await axios.post<{id?:string}>(graph+'/'+binding.accountId+'/'+edge,payload,options);
@@ -277,6 +280,32 @@ export class MarketingService {
       if(!text)throw new Error('Empty');
       return {text,requiresReview:true};
     }catch{throw new BadGatewayException('Génération marketing IA indisponible.');}
+  }
+
+  async orderAssociations(shopId:string,id:string){
+    await this.activeShop(shopId);
+    const draftId=this.draftId(id);
+    if(!await this.drafts.exists({_id:draftId,shopId,mode:'SIMULATION'}))throw new NotFoundException('Campagne introuvable.');
+    const links=await this.orderLinks.find({shopId,draftId}).select('orderId').lean().exec();
+    const linkedIds=links.map(x=>x.orderId);
+    const linked=await this.orders.find({_id:{$in:linkedIds},shopId}).select('_id totalAmount currency status paymentStatus').lean().exec();
+    const available=await this.orders.find({shopId,status:{$ne:'cancelled'}}).sort({_id:-1}).limit(50).select('_id totalAmount currency status').lean().exec();
+    const paid=linked.filter(o=>o.paymentStatus==='verified'&&o.status!=='cancelled');
+    return {source:'MANUAL_SIMULATION',linked,available:available.filter(o=>!linkedIds.includes(String(o._id))),verifiedOrders:paid.length,
+      totals:{MGA:paid.filter(o=>o.currency==='MGA').reduce((sum,o)=>sum+o.totalAmount,0),EUR:paid.filter(o=>o.currency==='EUR').reduce((sum,o)=>sum+o.totalAmount,0)}};
+  }
+
+  async changeOrderAssociation(shopId:string,id:string,input:unknown){
+    this.assertSimulation();await this.activeShop(shopId);
+    const draftId=this.draftId(id);
+    const b=input as {orderId?:unknown;action?:unknown}|null;
+    if(typeof b?.orderId!=='string'||! /^[a-f0-9]{24}$/i.test(b.orderId)||!['link','unlink'].includes(String(b.action)))throw new BadRequestException('Action ou commande invalide.');
+    if(!await this.drafts.exists({_id:draftId,shopId,mode:'SIMULATION'}))throw new NotFoundException('Campagne introuvable.');
+    if(b.action==='unlink'){await this.orderLinks.deleteOne({shopId,draftId,orderId:b.orderId}).exec();return {linked:false};}
+    if(!await this.orders.exists({_id:b.orderId,shopId,status:{$ne:'cancelled'}}))throw new NotFoundException('Commande introuvable ou annulée.');
+    try{await this.orderLinks.create({shopId,draftId,orderId:b.orderId});}
+    catch(e){if((e as {code?:number})?.code===11000)throw new ConflictException('Commande déjà associée à une campagne de cette boutique.');throw e;}
+    return {linked:true};
   }
 
   async overview(shopId:string) {
