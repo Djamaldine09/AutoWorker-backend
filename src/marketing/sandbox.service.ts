@@ -54,7 +54,7 @@ export class SandboxService {
     return raw.startsWith('act_') ? raw : 'act_' + raw;
   }
 
-  private async read<T>(path: '' | '/campaigns' | '/adsets' | '/adcreatives' | '/ads' | '/insights', fields: string) {
+  private async read<T>(path: '' | '/campaigns' | '/adsets' | '/adcreatives' | '/ads' | '/insights', fields: string, insightAttempt = 0): Promise<T> {
     const { token, accountId, version, secret } = this.settings();
     try {
       const { data } = await axios.get<T>('https://graph.facebook.com/' + version + '/' + accountId + path, {
@@ -70,6 +70,14 @@ export class SandboxService {
       const code = typeof meta?.code === 'number' && Number.isSafeInteger(meta.code) ? meta.code : null;
       const subcode = typeof meta?.error_subcode === 'number' && Number.isSafeInteger(meta.error_subcode) ? meta.error_subcode : null;
       const http = typeof response?.status === 'number' ? response.status : null;
+      if (path === '/insights' && code === 2 && subcode === 1504043) {
+        if (insightAttempt === 0) {
+          // One bounded retry, only for this read-only reporting operation.
+          await new Promise<void>(resolve => setTimeout(resolve, 1500));
+          return this.read<T>(path, fields, 1);
+        }
+        throw new ServiceUnavailableException('Statistiques Meta temporairement indisponibles (code 2, sous-code 1504043). Réessayez ultérieurement. Les campagnes ne sont pas affectées par cette erreur de lecture.');
+      }
       const hint = code === 190 ? 'Token invalide ou expiré.' :
         code === 10 || code === 200 ? 'Autorisation ou accès au compte insuffisant.' :
         code === 100 ? 'Identifiant, accès au compte ou paramètre Graph API à vérifier.' :
