@@ -99,7 +99,7 @@ export class SandboxService {
     try {
       const { data } = await axios.post<{ id?: string }>(
         'https://graph.facebook.com/' + settings.version + '/' + settings.accountId + '/campaigns',
-        { name: '[AutoWorker TEST] ' + body.name.trim(), objective: 'OUTCOME_AWARENESS', status: 'PAUSED', buying_type: 'AUCTION', special_ad_categories: [] },
+        { name: '[AutoWorker TEST] ' + body.name.trim(), objective: 'OUTCOME_AWARENESS', status: 'PAUSED', buying_type: 'AUCTION', special_ad_categories: [], is_adset_budget_sharing_enabled: false },
         { headers: { Authorization: 'Bearer ' + settings.token }, params: { appsecret_proof: createHmac('sha256', settings.secret).update(settings.token).digest('hex') }, timeout: 12000, maxRedirects: 0 });
       if (!data.id || !/^\d+$/.test(data.id)) throw new Error('Missing campaign id');
       return { id: data.id, requestedStatus: 'PAUSED', accountId: settings.accountId, deliveryEnabled: false };
