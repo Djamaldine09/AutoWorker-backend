@@ -1,13 +1,18 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Param, UseGuards } from '@nestjs/common';
 import { Roles } from '../identity/auth.decorators';
 import { JwtAuthGuard, RolesGuard } from '../identity/auth.guard';
+import { MarketingService } from './marketing.service';
 import { SandboxService } from './sandbox.service';
 
 @Controller('admin/marketing/sandbox')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('super_admin')
 export class SandboxController {
-  constructor(private readonly sandbox: SandboxService) {}
+  constructor(private readonly sandbox: SandboxService, private readonly marketing: MarketingService) {}
+  @Get('shops/:shopId')
+  shopStatus(@Param('shopId') shopId:string){return this.marketing.adminSandboxAvailability(shopId);}
+  @Post('shops/:shopId')
+  configureShop(@Param('shopId') shopId:string,@Body() body:unknown){return this.marketing.configureShopSandbox(shopId,body);}
   @Get('status')
   status() { return this.sandbox.status(); }
   @Post('campaigns')
