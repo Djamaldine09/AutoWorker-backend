@@ -21,12 +21,13 @@ describe('Dedicated merchant sandbox boundary', () => {
       META_ADS_SANDBOX_ACCOUNT_ID:'act_999',
       META_ADS_SHOP_SANDBOX_BINDINGS:JSON.stringify(bindings),
     } as Record<string,string>)[key])};
-    return new MarketingService({} as never,platform as never,config as never,{} as never,{} as never,{} as never,{} as never);
+    return new MarketingService({db:{collection:()=>({findOne:jest.fn().mockResolvedValue(null)})}} as never,platform as never,config as never,{} as never,{} as never,{} as never,{} as never);
   }
   it('fails closed without a dedicated binding',async()=>expect(await service({}).sandboxAvailability('shop')).toMatchObject({enabled:false}));
   it('rejects reuse of the administrator account',async()=>expect(await service({shop:{accountId:'act_999',pageId:'123'}}).sandboxAvailability('shop')).toMatchObject({enabled:false}));
   it('rejects a duplicated account across shops',async()=>expect(await service({shop:{accountId:'act_888',pageId:'123'},other:{accountId:'act_888',pageId:'456'}}).sandboxAvailability('shop')).toMatchObject({enabled:false}));
   it('rejects a mismatched Page',async()=>expect(await service({shop:{accountId:'act_888',pageId:'456'}}).sandboxAvailability('shop')).toMatchObject({enabled:false}));
   it('reports a dedicated matching binding as configured',async()=>expect(await service({shop:{accountId:'act_888',pageId:'123'}}).sandboxAvailability('shop')).toMatchObject({enabled:true,accountId:'act_888'}));
+  it('explains why a shared admin account is refused',async()=>expect(await service({shop:{accountId:'act_999',pageId:'123'}}).sandboxAvailability('shop')).toMatchObject({enabled:false,message:expect.stringContaining('Super Admin')}));
   it('blocks all shop sandbox writes without explicit live=false',async()=>expect(service({shop:{accountId:'act_888',pageId:'123'}},'true').advanceSandbox('shop','123',{})).rejects.toThrow());
 });
