@@ -150,33 +150,89 @@ export class MarketingService {
   }
 
   // Dedicated account + Page attestation, configured by the operator, never by a merchant.
-  private sandboxBinding(shopId:string) {
+  private sandboxBindings() {
     const raw=this.config.get<string>('META_ADS_SHOP_SANDBOX_BINDINGS');
-    if(!raw)return null;
+    if(!raw)return {} as Record<string,{accountId:string;pageId:string}>;
     try {
-      const bindings=JSON.parse(raw) as Record<string,{accountId?:string;pageId?:string}>;
-      if(!bindings||typeof bindings!=='object'||Array.isArray(bindings)||!Object.prototype.hasOwnProperty.call(bindings,shopId))return null;
-      const b=bindings[shopId];
-      const shared=this.config.get<string>('META_ADS_SANDBOX_ACCOUNT_ID')?.trim().replace(/^act_/,'');
-      if(!b||typeof b.accountId!=='string'||!/^act_\d+$/.test(b.accountId)||typeof b.pageId!=='string'||!/^\d+$/.test(b.pageId)||b.accountId.slice(4)===shared)return null;
-      if(Object.values(bindings).filter(x=>x?.accountId===b.accountId||x?.pageId===b.pageId).length!==1)return null;
-      return {accountId:b.accountId,pageId:b.pageId};
+      const bindings=JSON.parse(raw) as Record<string,{accountId:string;pageId:string}>;
+      return bindings&&typeof bindings==='object'&&!Array.isArray(bindings)?bindings:null;
     }catch{return null;}
+  }
+
+  private validBinding(b:unknown): b is {accountId:string;pageId:string} {
+    if(!b||typeof b!=='object')return false;
+    const x=b as Record<string,unknown>;
+    return typeof x.accountId==='string'&&/^act_\d+$/.test(x.accountId)&&typeof x.pageId==='string'&&/^\d+$/.test(x.pageId);
+  }
+
+  private bindingCollection() {
+    return this.drafts.db.collection('marketing_sandbox_bindings');
+  }
+
+  private async sandboxDiagnostic(shopId:string,pageId:unknown) {
+    const legacy=this.sandboxBindings();
+    const fail=(message:string)=>({enabled:false,accountId:null,pageId:null,message});
+    if(!legacy)return fail('Configuration Sandbox Render JSON invalide.');
+    const collection=this.bindingCollection();
+    const stored=await collection.findOne({shopId});
+    const b=stored??(Object.prototype.hasOwnProperty.call(legacy,shopId)?legacy[shopId]:null);
+    if(!b)return fail('Aucun compte Sandbox dédié. Demandez une association au Super Admin.');
+    if(!this.validBinding(b))return fail('Format du compte ou de la Page Sandbox invalide.');
+    const shared=this.config.get<string>('META_ADS_SANDBOX_ACCOUNT_ID')?.trim().replace(/^act_/,'');
+    if(b.accountId.slice(4)===shared)return fail('Compte Sandbox réservé au Super Admin. Sélectionnez un compte dédié distinct.');
+    if(Object.entries(legacy).some(([id,x])=>id!==shopId&&(x?.accountId===b.accountId||x?.pageId===b.pageId))||
+      await collection.findOne({shopId:{$ne:shopId},$or:[{accountId:b.accountId},{pageId:b.pageId}]}))return fail('Compte ou Page Sandbox déjà associé à une autre boutique.');
+    if(b.pageId!==pageId)return fail('La Page Facebook connectée ne correspond pas à la Page Sandbox associée.');
+    return {enabled:true,accountId:b.accountId,pageId:b.pageId,message:'Association administrative confirmée. Autorisez Meta pour vérifier les accès du commerçant.'};
   }
 
   async sandboxAvailability(shopId:string) {
     this.assertSimulation();
     const shop=await this.activeShop(shopId);
-    const binding=this.sandboxBinding(shopId);
-    return {enabled:Boolean(binding&&binding.pageId===shop.metaPageId),accountId:binding?.accountId??null,
-      message:'Compte et Page Sandbox dédiés, attestés par l’administrateur. Aucun compte partagé ni activation.'};
+    const {pageId:_,...availability}=await this.sandboxDiagnostic(shopId,shop.metaPageId);
+    return availability;
+  }
+
+  async adminSandboxAvailability(shopId:string) {
+    this.assertSimulation();
+    const shop=await this.activeShop(this.draftId(shopId));
+    return {...await this.sandboxDiagnostic(shopId,shop.metaPageId),connectedPageId:shop.metaPageId??null};
+  }
+
+  async configureShopSandbox(shopId:string,input:unknown) {
+    this.assertSimulation();
+    const shop=await this.activeShop(this.draftId(shopId));
+    const body=input as {accountId?:unknown;confirmedSandbox?:unknown}|null;
+    const accountId=typeof body?.accountId==='string'?body.accountId.trim():'';
+    const b={accountId,pageId:shop.metaPageId};
+    if(body?.confirmedSandbox!==true||!this.validBinding(b))throw new BadRequestException('Confirmez un véritable compte Sandbox dédié et connectez une Page Facebook de test.');
+    const shared=this.config.get<string>('META_ADS_SANDBOX_ACCOUNT_ID')?.trim().replace(/^act_/,'');
+    if(accountId.slice(4)===shared)throw new BadRequestException('Le compte Sandbox du Super Admin ne peut pas être partagé.');
+    const legacy=this.sandboxBindings();
+    if(!legacy)throw new ServiceUnavailableException('Configuration Sandbox Render JSON invalide.');
+    if(Object.entries(legacy).some(([id,x])=>id!==shopId&&(x?.accountId===accountId||x?.pageId===b.pageId)))throw new ConflictException('Compte ou Page déjà réservé à une autre boutique.');
+    const collection=this.bindingCollection();
+    await collection.createIndex({shopId:1},{unique:true});
+    await collection.createIndex({accountId:1},{unique:true});
+    await collection.createIndex({pageId:1},{unique:true});
+    const existing=await collection.findOne({shopId});
+    if(existing&&(existing.accountId!==accountId||existing.pageId!==b.pageId))throw new ConflictException('Association existante : réconciliation administrative requise avant remplacement.');
+    if(await this.drafts.exists({shopId,sandboxStage:{$in:['PENDING','CAMPAIGN','ADSET','CREATIVE','AD']},$or:[{adAccountId:{$ne:accountId}}]}))throw new ConflictException('Des objets Meta existent déjà pour un autre compte. Réconciliation nécessaire.');
+    try {
+      await collection.updateOne({shopId,accountId,pageId:b.pageId},{$setOnInsert:{shopId,accountId,pageId:b.pageId,createdAt:new Date()}},{upsert:true});
+    }catch(e){
+      if((e as {code?:number}).code===11000)throw new ConflictException('Compte, Page ou boutique déjà associé.');
+      throw e;
+    }
+    return this.adminSandboxAvailability(shopId);
   }
 
   private async shopMetaContext(shopId:string,id:string,token:unknown,write:boolean) {
     this.assertSimulation();
     const shop=await this.activeShop(shopId);
-    const binding=this.sandboxBinding(shopId);
-    if(!binding||shop.metaPageId!==binding.pageId)throw new ForbiddenException('Compte et Page de test dédiés non confirmés.');
+    const diagnosis=await this.sandboxDiagnostic(shopId,shop.metaPageId);
+    if(!diagnosis.enabled||!diagnosis.accountId||!diagnosis.pageId)throw new ForbiddenException(diagnosis.message);
+    const binding={accountId:diagnosis.accountId,pageId:diagnosis.pageId};
     const draft=await this.drafts.findOne({_id:this.draftId(id),shopId,mode:'SIMULATION'}).lean().exec();
     if(!draft||draft.adAccountId!==binding.accountId)throw new BadRequestException('Sélectionnez le compte Sandbox dédié lors de la création du brouillon.');
     const {accounts}=await this.listAdAccounts(shopId,token,write);
