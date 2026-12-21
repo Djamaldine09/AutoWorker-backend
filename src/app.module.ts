@@ -12,6 +12,7 @@ import { IdentityModule } from './identity/identity.module';
 import { BillingModule } from './billing/billing.module';
 import { MarketingModule } from './marketing/marketing.module';
 import { MetaImportModule } from './meta-import/meta-import.module';
+import { PayoutModule } from './payout/payout.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { MetaImportModule } from './meta-import/meta-import.module';
     ConversationsModule,
     IdentityModule,
     BillingModule,
+    PayoutModule,
     MetaImportModule,
     MarketingModule,
     WebhookModule,
